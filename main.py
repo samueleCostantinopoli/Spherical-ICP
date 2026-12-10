@@ -1,4 +1,3 @@
-"""Task 1: point-to-point ICP da zero (vicino più vicino + SVD in forma chiusa)."""
 import argparse
 
 import numpy as np
@@ -175,12 +174,6 @@ def run_case(name, P, Q, R_true, t_true, align, Q_normals=None):
 
 
 
-def main():
-	...  # parser invariato
-	align = ERROR_FUNCTIONS[args.method]      # the only place where the method is chosen
-	...
-	run_case("1. Q su Q", Q.copy(), Q, np.eye(3), np.zeros(3), align)
-	# e così negli altri run_case: align al posto di args.method
 
 def main():
 	parser = argparse.ArgumentParser()
