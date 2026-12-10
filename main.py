@@ -71,7 +71,27 @@ def add_outliers(points, fraction, rng):
 	pad = 0.5 * (hi - lo)
 	return np.vstack((points, rng.uniform(lo - pad, hi + pad, size=(n, 3))))
 
+# ---------------------------------------------------------------- normals estimation (Fase 0)
+def estimate_normals(points, k=20):
+	"""Estimate unit normals for each point via local PCA on k nearest neighbors."""
+	tree = cKDTree(points)
+	_, idx = tree.query(points, k=k)
+	neighbors = points[idx]  # (N, k, 3)
 
+	centered = neighbors - neighbors.mean(axis=1, keepdims=True)
+	cov = np.einsum("nki,nkj->nij", centered, centered) / k
+
+	_, eigvecs = np.linalg.eigh(cov)
+	normals = eigvecs[:, :, 0]
+
+	centroid = points.mean(axis=0)
+	ref_vectors = points - centroid
+	norms = np.linalg.norm(ref_vectors, axis=1, keepdims=True)
+	ref_vectors = np.where(norms > 1e-6, ref_vectors, np.array([0.0, 0.0, 1.0]))
+
+	flip = np.einsum("ni,ni->n", normals, ref_vectors) < 0
+	normals[flip] *= -1.0
+	return normals
 # ---------------------------------------------------------------- ICP
 def nearest_neighbors(tree, Q, P):
 	"""For each point in P, find the nearest neighbor in Q. Return the matched points, distances and indices."""
@@ -90,12 +110,28 @@ def align_point_to_point(p, q, q_normals=None):
 	t = q_mean - R @ p_mean
 	return R, t
 
+def align_point_to_plane(p, q, q_normals):
+	"""Align p to q by minimizing sum (n_i^T (R p_i + t - q_i))^2 via one Gauss-Newton step on SE(3)."""
+	if q_normals is None:
+		raise ValueError("point2plane requires target normals (Q_normals).")
 
+	r = np.einsum("ni,ni->n", q_normals, p - q)
+	J_rot = np.cross(p, q_normals)
+	J = np.hstack((q_normals, J_rot))
+
+	H = J.T @ J
+	b = J.T @ r
+	delta_xi = np.linalg.solve(H, -b)
+
+	R = Rotation.from_rotvec(delta_xi[3:]).as_matrix()
+	t = delta_xi[:3]
+	return R, t
 
 # Maps the --method string to an alignment function. Every function has signature (p, q, q_normals) -> (R, t).
 ERROR_FUNCTIONS = {
 	"point2point": align_point_to_point,
-	# "point2plane": align_point_to_plane,   # Task 2
+	"point2plane": align_point_to_plane,
+	
 }
 
 
@@ -131,11 +167,10 @@ def translation_error(t_est, t_true):
 
 
 # ---------------------------------------------------------------- the 3 test cases
-def run_case(name, P, Q, R_true, t_true, align):
-	R, t, errors, iters = icp(P, Q, align)
+def run_case(name, P, Q, R_true, t_true, align, Q_normals=None):
+	R, t, errors, iters = icp(P, Q, align, Q_normals=Q_normals)
 	print(f"  {name:<32} RE {rotation_error_deg(R, R_true):8.4f}°  TE {translation_error(t, t_true):.2e}"
 	      f"  RMSE {errors[-1]:.2e}  iter {iters}")
-
 
 
 
@@ -159,22 +194,22 @@ def main():
 	align = ERROR_FUNCTIONS[args.method]      # we only place where the method is chosen. ERROR_FUNCTIONS is a dictionary that maps method names to their corresponding alignment functions
 	rng = np.random.default_rng(args.seed)
 	Q = create_cloud(args.shape, args.n, rng=rng)
+	Q_normals = estimate_normals(Q, k=20) if args.method == "point2plane" else None
 	print(f"{args.shape}, {args.method}")
 
 	# 1. ground truth -> ground truth: the result should be R = I, t = 0
-	run_case("1. Q su Q", Q.copy(), Q, np.eye(3), np.zeros(3), align)
-
+	run_case("1. Q su Q", Q.copy(), Q, np.eye(3), np.zeros(3), align, Q_normals)
 
 	# 2. known transformation without noise: P = R0^T (Q - t0), so the result should be (R0, t0)
 	R0, t0 = random_transform(rng=rng)
 	P = (Q - t0) @ R0          # row by row: R0^T (q - t0)
-	run_case("2. known transformation", P, Q, R0, t0, align)
+	run_case("2. known transformation", P, Q, R0, t0, align, Q_normals)
 
 	# 3. noise, subsampling, outliers (on P: Q remains the reference)
 	P_noisy = add_noise(P, sigma=0.01, rng=rng)
-	run_case("3a. noise 0.01", P_noisy, Q, R0, t0, align)
-	run_case("3b. + subsampling 30%", subsample(P_noisy, 0.3, rng), Q, R0, t0, align)
-	run_case("3c. + outliers 10%", add_outliers(subsample(P_noisy, 0.3, rng), 0.1, rng), Q, R0, t0, align)
+	run_case("3a. noise 0.01", P_noisy, Q, R0, t0, align, Q_normals)
+	run_case("3b. + subsampling 30%", subsample(P_noisy, 0.3, rng), Q, R0, t0, align, Q_normals)
+	run_case("3c. + outliers 10%", add_outliers(subsample(P_noisy, 0.3, rng), 0.1, rng), Q, R0, t0, align, Q_normals)
 
 
 if __name__ == "__main__":
