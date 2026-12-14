@@ -174,11 +174,47 @@ def align_point_to_plane(p, q, q_normals):
 	R = Rotation.from_rotvec(delta_xi[3:]).as_matrix()
 	t = delta_xi[:3]
 	return R, t
+def spherical_distance_and_grad(x_local, U):
+	"""Signed distance d(x) and gradient grad_d(x) to algebraic spheres U=(u0, ux, uy, uz, u4).
 
+	Stable in the planar limit u4 -> 0 (Spatial AI Project doc, p. 13).
+	"""
+	u0 = U[:, 0]
+	u13 = U[:, 1:4]
+	u4 = U[:, 4]
+
+	x_sq = np.einsum("ni,ni->n", x_local, x_local)
+	s = u0 + np.einsum("ni,ni->n", u13, x_local) + u4 * x_sq
+
+	# Guard against points near the sphere center where 1 + 4 * u4 * s <= 0
+	disc = np.maximum(1.0 + 4.0 * u4 * s, 1e-12)
+	sqrt_disc = np.sqrt(disc)
+
+	d = (2.0 * s) / (1.0 + sqrt_disc)
+	grad_d = (u13 + 2.0 * u4[:, None] * x_local) / sqrt_disc[:, None]
+	return d, grad_d
+
+
+def align_spherical(p, q, q_spheres):
+	"""Align p to q by minimizing sum d_j(R p_i + t)^2 via one Gauss-Newton step on SE(3)."""
+	if q_spheres is None:
+		raise ValueError("spherical requires target algebraic spheres (Q_spheres).")
+
+	x_local = p - q
+	r, grad_d = spherical_distance_and_grad(x_local, q_spheres)
+
+	J_rot = np.cross(p, grad_d)
+	J = np.hstack((grad_d, J_rot))
+
+	delta_xi = np.linalg.lstsq(J, -r, rcond=1e-6)[0]
+	R = Rotation.from_rotvec(delta_xi[3:]).as_matrix()
+	t = delta_xi[:3]
+	return R, t
 # Maps the --method string to an alignment function. Every function has signature (p, q, q_normals) -> (R, t).
 ALIGNMENT_FUNCTIONS = {
 	"point2point": align_point_to_point,
 	"point2plane": align_point_to_plane,
+	"spherical": align_spherical,
 }
 
 
@@ -246,6 +282,28 @@ def check_sphere_fit(Q, Q_normals, shape):
 		print(f"  [Fase 1] Estimated radius (expected 1.0): mean = {np.mean(radii):.4f}, std = {np.std(radii):.4f}")
 	elif shape == "plane":
 		print(f"  [Fase 1] Curvature u4 (expected ~0.0): mean = {np.mean(u4):.2e}, max = {np.max(np.abs(u4)):.2e}")
+# ---------------------------------------------------------------- Fase 2 check
+def check_spherical_jacobian(p, q, U, eps=1e-7):
+	"""Verify analytical Jacobian J = grad_d^T [I, -[p]_x] against central finite differences."""
+	r0, grad_d = spherical_distance_and_grad(p - q, U)
+	J_ana = np.hstack((grad_d, np.cross(p, grad_d)))
+
+	J_num = np.zeros_like(J_ana)
+	for col in range(6):
+		d_xi = np.zeros(6)
+		d_xi[col] = eps
+		R_plus = Rotation.from_rotvec(d_xi[3:]).as_matrix()
+		p_plus = apply_transform(p, R_plus, d_xi[:3])
+		r_plus, _ = spherical_distance_and_grad(p_plus - q, U)
+
+		R_minus = Rotation.from_rotvec(-d_xi[3:]).as_matrix()
+		p_minus = apply_transform(p, R_minus, -d_xi[:3])
+		r_minus, _ = spherical_distance_and_grad(p_minus - q, U)
+
+		J_num[:, col] = (r_plus - r_minus) / (2.0 * eps)
+
+	max_err = np.max(np.abs(J_ana - J_num))
+	print(f"  [Fase 2] Jacobian finite-diff max err: {max_err:.2e}")
 
 def main():
 	parser = argparse.ArgumentParser()
@@ -263,26 +321,36 @@ def main():
 	Q_normals = estimate_normals(Q, k=20)
 	print(f"{args.shape}, {args.method}, seed {seed}")
 	check_sphere_fit(Q, Q_normals, args.shape)
+
+	if args.method == "spherical":
+		Q_spheres = fit_algebraic_spheres(Q, Q_normals, k=20, beta=1.0)
+		check_spherical_jacobian(Q + 0.02, Q, Q_spheres)
+		target_data = Q_spheres
+	elif args.method == "point2plane":
+		target_data = Q_normals
+	else:
+		target_data = None
+
 	if args.shape in ("sphere", "plane"):
 		print("  note: symmetric shape, RE and TE include motions that leave the surface unchanged "
 		      "(rotation about the center of the sphere, sliding and turning in the plane)")
 
 	# 1. ground truth -> ground truth: the result should be R = I, t = 0
-	run_case("1. Q su Q", Q.copy(), Q, np.eye(3), np.zeros(3), args.method, Q_normals)
+	run_case("1. Q su Q", Q.copy(), Q, np.eye(3), np.zeros(3), args.method, target_data)
 
 	# 2. known transformation without noise: P = R0^T (Q - t0), so the result should be (R0, t0)
 	R0, t0 = random_transform(rng=rng)
 	P = (Q - t0) @ R0          # row by row: R0^T (q - t0)
-	run_case("2. known transformation", P, Q, R0, t0, args.method, Q_normals)
+	run_case("2. known transformation", P, Q, R0, t0, args.method, target_data)
 
 	# 3. noise, subsampling, outliers (on P: Q remains the reference).
 	# P is a NEW sample of the same shape, not a copy of Q: no exact point correspondences exist,
 	# as with two real scans (and as the README asks for the Bunny). A copy would favour point-to-point.
 	P_new = (create_cloud(args.shape, args.n, rng=rng) - t0) @ R0
 	P_noisy = add_noise(P_new, sigma=0.01, rng=rng)
-	run_case("3a. new sample + noise 0.01", P_noisy, Q, R0, t0, args.method, Q_normals)
-	run_case("3b. + keep 30% of the points", subsample(P_noisy, 0.3, rng), Q, R0, t0, args.method, Q_normals)
-	run_case("3c. + outliers 10%", add_outliers(subsample(P_noisy, 0.3, rng), 0.1, rng), Q, R0, t0, args.method, Q_normals)
+	run_case("3a. new sample + noise 0.01", P_noisy, Q, R0, t0, args.method, target_data)
+	run_case("3b. + keep 30% of the points", subsample(P_noisy, 0.3, rng), Q, R0, t0, args.method, target_data)
+	run_case("3c. + outliers 10%", add_outliers(subsample(P_noisy, 0.3, rng), 0.1, rng), Q, R0, t0, args.method, target_data)
 
 if __name__ == "__main__":
 	main()
