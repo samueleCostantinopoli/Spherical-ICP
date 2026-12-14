@@ -94,6 +94,50 @@ def estimate_normals(points, k=20):
 	flip = np.einsum("ni,ni->n", normals, ref_vectors) < 0
 	normals[flip] *= -1.0
 	return normals
+def fit_algebraic_spheres(points, normals, k=20, beta=1.0):
+	"""Fit an algebraic sphere s(x) = u0 + u1:3^T x + u4 ||x||^2 in local coords around each target point.
+
+	Uses Direct APSS closed-form (Guennebaud et al., EG 2008, Eq. 6) + Pratt normalization.
+	Returns U of shape (N, 5) where columns are [u0, ux, uy, uz, u4].
+	"""
+	tree = cKDTree(points)
+	dists, idx = tree.query(points, k=k)
+	neighbors = points[idx]        # (N, k, 3)
+	n_neighbors = normals[idx]     # (N, k, 3)
+
+	# Local coordinates centered at each target point q_j (avoids large coordinate numerical issues)
+	p_loc = neighbors - points[:, None, :]  # (N, k, 3)
+
+	# Smooth compactly supported weights phi(d / h) = (1 - (d/h)^2)^4
+	h = dists[:, -1:] * 1.05 + 1e-12
+	w = (1.0 - (dists / h) ** 2) ** 4
+	w_tilde = w / np.sum(w, axis=1, keepdims=True)
+
+	# Weighted sums (Eq. 6 of Direct APSS, EG 2008)
+	p_mean = np.einsum("nk,nki->ni", w_tilde, p_loc)                    # sum(w_tilde * p_i)
+	n_mean = np.einsum("nk,nki->ni", w_tilde, n_neighbors)              # sum(w_tilde * n_i)
+	p_sq = np.einsum("nki,nki->nk", p_loc, p_loc)                       # ||p_i||^2
+	p_dot_n = np.einsum("nki,nki->nk", p_loc, n_neighbors)              # p_i^T n_i
+
+	num = np.sum(w * p_dot_n, axis=1) - np.einsum("ni,ni->n", p_mean, np.sum(w[:, :, None] * n_neighbors, axis=1))
+	den = np.sum(w * p_sq, axis=1) - np.einsum("ni,ni->n", p_mean, np.sum(w[:, :, None] * p_loc, axis=1))
+
+	u4 = np.where(np.abs(den) > 1e-12, beta * 0.5 * (num / den), 0.0)
+	u13 = n_mean - 2.0 * u4[:, None] * p_mean
+	u0 = -np.einsum("ni,ni->n", u13, p_mean) - u4 * np.sum(w_tilde * p_sq, axis=1)
+
+	# Pratt normalization: ||u1:3||^2 - 4 * u0 * u4 = 1
+	pratt_sq = np.einsum("ni,ni->n", u13, u13) - 4.0 * u0 * u4
+	valid = pratt_sq > 1e-12
+
+	# Fallback to plane (u4 = 0) if Pratt radicand is non-positive
+	u4 = np.where(valid, u4, 0.0)
+	u13 = np.where(valid[:, None], u13, n_mean)
+	u0 = np.where(valid, u0, -np.einsum("ni,ni->n", u13, p_mean))
+	norm_factor = np.sqrt(np.where(valid, pratt_sq, np.einsum("ni,ni->n", u13, u13) + 1e-12))
+
+	U = np.column_stack((u0, u13, u4)) / norm_factor[:, None]
+	return U
 # ---------------------------------------------------------------- ICP
 def nearest_neighbors(tree, Q, P):
 	"""For each point in P, find the nearest neighbor in Q. Return the matched points, distances and indices."""
@@ -191,7 +235,17 @@ def run_case(name, P, Q, R_true, t_true, method, Q_normals=None):
 
 
 
-
+# ---------------------------------------------------------------- Fase 1 check
+def check_sphere_fit(Q, Q_normals, shape):
+	U = fit_algebraic_spheres(Q, Q_normals, k=20, beta=1.0)
+	u4 = U[:, 4]
+	pratt_norm = np.sum(U[:, 1:4] ** 2, axis=1) - 4.0 * U[:, 0] * u4
+	print(f"  [Fase 1] Pratt check max err: {np.max(np.abs(pratt_norm - 1.0)):.2e}")
+	if shape == "sphere":
+		radii = 1.0 / (2.0 * np.abs(u4))
+		print(f"  [Fase 1] Estimated radius (expected 1.0): mean = {np.mean(radii):.4f}, std = {np.std(radii):.4f}")
+	elif shape == "plane":
+		print(f"  [Fase 1] Curvature u4 (expected ~0.0): mean = {np.mean(u4):.2e}, max = {np.max(np.abs(u4)):.2e}")
 
 def main():
 	parser = argparse.ArgumentParser()
@@ -202,13 +256,13 @@ def main():
 	                    help="Seed for reproducible data; omit it to randomize each run")
 	args = parser.parse_args()
 
-
 	# Without --seed draw one and print it, so a run that goes wrong can be repeated with --seed <value>.
 	seed = args.seed if args.seed is not None else int(np.random.default_rng().integers(2**31))
 	rng = np.random.default_rng(seed)
 	Q = create_cloud(args.shape, args.n, rng=rng)
-	Q_normals = estimate_normals(Q, k=20) if args.method == "point2plane" else None
+	Q_normals = estimate_normals(Q, k=20)
 	print(f"{args.shape}, {args.method}, seed {seed}")
+	check_sphere_fit(Q, Q_normals, args.shape)
 	if args.shape in ("sphere", "plane"):
 		print("  note: symmetric shape, RE and TE include motions that leave the surface unchanged "
 		      "(rotation about the center of the sphere, sliding and turning in the plane)")
@@ -229,7 +283,6 @@ def main():
 	run_case("3a. new sample + noise 0.01", P_noisy, Q, R0, t0, args.method, Q_normals)
 	run_case("3b. + keep 30% of the points", subsample(P_noisy, 0.3, rng), Q, R0, t0, args.method, Q_normals)
 	run_case("3c. + outliers 10%", add_outliers(subsample(P_noisy, 0.3, rng), 0.1, rng), Q, R0, t0, args.method, Q_normals)
-
 
 if __name__ == "__main__":
 	main()
