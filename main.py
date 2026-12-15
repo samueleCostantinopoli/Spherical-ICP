@@ -74,8 +74,12 @@ def add_outliers(points, fraction, rng):
 	return np.vstack((points, rng.uniform(lo - pad, hi + pad, size=(n, 3))))
 
 # ---------------------------------------------------------------- normals estimation (Fase 0)
-def estimate_normals(points, k=20):
-	"""Estimate unit normals for each point via local PCA on k nearest neighbors."""
+def estimate_normals(points, k=20, viewpoint=None):
+	"""Estimate unit normals for each point via local PCA on k nearest neighbors.
+
+	Orientation: away from the centroid (closed synthetic shapes, the Bunny) or, if viewpoint is given,
+	towards the sensor (LiDAR scans: the centroid of a street scene says nothing about inside and outside).
+	"""
 	tree = cKDTree(points)
 	_, idx = tree.query(points, k=k)
 	neighbors = points[idx]  # (N, k, 3)
@@ -86,15 +90,46 @@ def estimate_normals(points, k=20):
 	_, eigvecs = np.linalg.eigh(cov)
 	normals = eigvecs[:, :, 0]
 
-	centroid = points.mean(axis=0)
-	ref_vectors = points - centroid
+	if viewpoint is not None:
+		ref_vectors = np.asarray(viewpoint) - points                     # normals face the sensor
+	else:
+		ref_vectors = points - points.mean(axis=0)                       # normals face away from the centroid
 	norms = np.linalg.norm(ref_vectors, axis=1, keepdims=True)
 	ref_vectors = np.where(norms > 1e-6, ref_vectors, np.array([0.0, 0.0, 1.0]))
 
 	flip = np.einsum("ni,ni->n", normals, ref_vectors) < 0
 	normals[flip] *= -1.0
 	return normals
-def fit_algebraic_spheres(points, normals, k=20, beta=1.0):
+def true_normals(shape, points):
+	"""Exact unit normals of the synthetic shapes of create_cloud, oriented like estimate_normals (away from the inside).
+
+	Only for synthetic data: real scans have no true normals. On the cube edges the normal of the closest face is used.
+	"""
+	if shape == "sphere":
+		return points / np.linalg.norm(points, axis=1, keepdims=True)
+	if shape == "plane":
+		return np.tile([0.0, 0.0, 1.0], (len(points), 1))
+	normals = np.zeros_like(points)
+	rows = np.arange(len(points))
+	if shape == "cube":
+		axis = np.argmax(np.abs(points), axis=1)                          # the face the point lies on
+		normals[rows, axis] = np.sign(points[rows, axis])
+		return normals
+	if shape == "planes":
+		axis = np.argmin(np.abs(points), axis=1)                          # the coordinate that is 0
+		normals[rows, axis] = 1.0
+		return normals
+	raise ValueError("true normals exist only for 'sphere', 'plane', 'cube' and 'planes'")
+
+
+# Neighbors of the sphere fit (--fit-k). The curvature u4 comes from how the normals change across the
+# neighborhood, so PCA normal errors become radius errors (unit sphere: radius 0.99 +- 0.09 with k=20,
+# +- 0.046 with k=40, exact with true normals). A wider k does not improve the registration, though:
+# on the cube it smooths the edges more (15 trials, RE 0.148 deg with k=20, 0.168 deg with k=40).
+FIT_K = 20
+
+
+def fit_algebraic_spheres(points, normals, k=FIT_K, beta=1.0):
 	"""Fit an algebraic sphere s(x) = u0 + u1:3^T x + u4 ||x||^2 in local coords around each target point.
 
 	Uses Direct APSS closed-form (Guennebaud et al., EG 2008, Eq. 6) + Pratt normalization.
@@ -222,11 +257,14 @@ ALIGNMENT_FUNCTIONS = {
 MAX_ITER = 50
 
 
-def icp(P, Q, method, Q_normals=None, max_iter=MAX_ITER, tol=1e-6):
+def icp(P, Q, method, Q_normals=None, max_iter=MAX_ITER, tol=1e-6, max_dist=None):
 	"""Register P to Q with the selected alignment method. Returns R, t (Q ≈ R P + t), errors, iterations.
 
 	errors[k] is the RMSE of the nearest-neighbor distances before correction k; the last entry is the RMSE
 	after the final correction, so errors[-1] is the error of the returned pose.
+	max_dist: associations longer than this are discarded (step 6 of our algorithm). Needed when the two clouds
+	overlap only in part, as two LiDAR scans: a point with no counterpart would pull the pose. None keeps all;
+	with max_dist the RMSE is computed on the kept associations only.
 	"""
 	align = ALIGNMENT_FUNCTIONS[method]
 	tree = cKDTree(Q)
@@ -237,17 +275,21 @@ def icp(P, Q, method, Q_normals=None, max_iter=MAX_ITER, tol=1e-6):
 	iterations = 0
 	for iterations in range(1, max_iter + 1):
 		q, distances, indices = nearest_neighbors(tree, Q, current)        # 1. associate
-		errors.append(np.sqrt(np.mean(distances ** 2)))
+		keep = np.ones(len(current), bool) if max_dist is None else distances < max_dist
+		if keep.sum() < 6:                                                 # 6 unknowns: not enough associations
+			raise RuntimeError(f"only {keep.sum()} associations within max_dist={max_dist}")
+		errors.append(np.sqrt(np.mean(distances[keep] ** 2)))
 		if len(errors) > 1 and abs(errors[-2] - errors[-1]) < tol:
 			iterations -= 1                                                # no correction applied in this round
 			break                                                          # 4. stop
-		q_normals = None if Q_normals is None else Q_normals[indices]
-		R, t = align(current, q, q_normals)                                # 2. correct
+		q_normals = None if Q_normals is None else Q_normals[indices[keep]]
+		R, t = align(current[keep], q[keep], q_normals)                    # 2. correct
 		current = apply_transform(current, R, t)                           # 3. move
 		R_tot, t_tot = R @ R_tot, R @ t_tot + t
 	else:
 		distances, _ = tree.query(current)                                 # error of the last pose
-		errors.append(np.sqrt(np.mean(distances ** 2)))
+		keep = np.ones(len(current), bool) if max_dist is None else distances < max_dist
+		errors.append(np.sqrt(np.mean(distances[keep] ** 2)))
 	return R_tot, t_tot, errors, iterations
 
 
@@ -263,17 +305,21 @@ def translation_error(t_est, t_true):
 
 
 # ---------------------------------------------------------------- the 3 test cases
-def run_case(name, P, Q, R_true, t_true, method, Q_normals=None):
+def run_case(name, P, Q, R_true, t_true, method, Q_normals=None, P_center=None):
+	"""P_center (sphere only): center of the sphere P is sampled from. A rotation about the center is unobservable
+	and moves t too, so on the sphere only the center error ||R c_P + t|| (true center: origin) is meaningful."""
 	R, t, errors, iters = icp(P, Q, method, Q_normals=Q_normals)
 	note = "  (not converged)" if iters == MAX_ITER else ""
+	if P_center is not None:
+		note = f"  center err {np.linalg.norm(R @ P_center + t):.2e}" + note
 	print(f"  {name:<32} RE {rotation_error_deg(R, R_true):8.4f}°  TE {translation_error(t, t_true):.2e}"
 	      f"  RMSE {errors[-1]:.2e}  iter {iters}{note}")
 
 
 
 # ---------------------------------------------------------------- Fase 1 check
-def check_sphere_fit(Q, Q_normals, shape):
-	U = fit_algebraic_spheres(Q, Q_normals, k=20, beta=1.0)
+def check_sphere_fit(Q, Q_normals, shape, k=FIT_K):
+	U = fit_algebraic_spheres(Q, Q_normals, k=k, beta=1.0)
 	u4 = U[:, 4]
 	pratt_norm = np.sum(U[:, 1:4] ** 2, axis=1) - 4.0 * U[:, 0] * u4
 	print(f"  [Fase 1] Pratt check max err: {np.max(np.abs(pratt_norm - 1.0)):.2e}")
@@ -310,6 +356,10 @@ def main():
 	parser.add_argument("--method", choices=ALIGNMENT_FUNCTIONS, default="point2point")
 	parser.add_argument("--shape", choices=["sphere", "plane", "cube", "planes"], default="cube")
 	parser.add_argument("--n", type=int, default=2000)
+	parser.add_argument("--fit-k", type=int, default=FIT_K, help="neighbors for the algebraic sphere fit")
+	parser.add_argument("--true-normals", action="store_true",
+	                    help="use the exact normals of the synthetic shape instead of PCA, "
+	                         "to separate the error of the method from the error of the normals")
 	parser.add_argument("--seed", type=int, default=None,
 	                    help="Seed for reproducible data; omit it to randomize each run")
 	args = parser.parse_args()
@@ -318,12 +368,12 @@ def main():
 	seed = args.seed if args.seed is not None else int(np.random.default_rng().integers(2**31))
 	rng = np.random.default_rng(seed)
 	Q = create_cloud(args.shape, args.n, rng=rng)
-	Q_normals = estimate_normals(Q, k=20)
-	print(f"{args.shape}, {args.method}, seed {seed}")
-	check_sphere_fit(Q, Q_normals, args.shape)
+	Q_normals = true_normals(args.shape, Q) if args.true_normals else estimate_normals(Q, k=20)
+	print(f"{args.shape}, {args.method}, seed {seed}, normals {'true' if args.true_normals else 'PCA'}, fit k {args.fit_k}")
+	check_sphere_fit(Q, Q_normals, args.shape, k=args.fit_k)
 
 	if args.method == "spherical":
-		Q_spheres = fit_algebraic_spheres(Q, Q_normals, k=20, beta=1.0)
+		Q_spheres = fit_algebraic_spheres(Q, Q_normals, k=args.fit_k, beta=1.0)
 		check_spherical_jacobian(Q + 0.02, Q, Q_spheres)
 		target_data = Q_spheres
 	elif args.method == "point2plane":
@@ -336,21 +386,24 @@ def main():
 		      "(rotation about the center of the sphere, sliding and turning in the plane)")
 
 	# 1. ground truth -> ground truth: the result should be R = I, t = 0
-	run_case("1. Q su Q", Q.copy(), Q, np.eye(3), np.zeros(3), args.method, target_data)
+	sphere = args.shape == "sphere"
+	run_case("1. Q su Q", Q.copy(), Q, np.eye(3), np.zeros(3), args.method, target_data,
+	         P_center=np.zeros(3) if sphere else None)
 
 	# 2. known transformation without noise: P = R0^T (Q - t0), so the result should be (R0, t0)
 	R0, t0 = random_transform(rng=rng)
 	P = (Q - t0) @ R0          # row by row: R0^T (q - t0)
-	run_case("2. known transformation", P, Q, R0, t0, args.method, target_data)
+	c_P = -R0.T @ t0 if sphere else None   # where the center of the sphere (origin) goes in the frame of P
+	run_case("2. known transformation", P, Q, R0, t0, args.method, target_data, P_center=c_P)
 
 	# 3. noise, subsampling, outliers (on P: Q remains the reference).
 	# P is a NEW sample of the same shape, not a copy of Q: no exact point correspondences exist,
 	# as with two real scans (and as the README asks for the Bunny). A copy would favour point-to-point.
 	P_new = (create_cloud(args.shape, args.n, rng=rng) - t0) @ R0
 	P_noisy = add_noise(P_new, sigma=0.01, rng=rng)
-	run_case("3a. new sample + noise 0.01", P_noisy, Q, R0, t0, args.method, target_data)
-	run_case("3b. + keep 30% of the points", subsample(P_noisy, 0.3, rng), Q, R0, t0, args.method, target_data)
-	run_case("3c. + outliers 10%", add_outliers(subsample(P_noisy, 0.3, rng), 0.1, rng), Q, R0, t0, args.method, target_data)
+	run_case("3a. new sample + noise 0.01", P_noisy, Q, R0, t0, args.method, target_data, P_center=c_P)
+	run_case("3b. + keep 30% of the points", subsample(P_noisy, 0.3, rng), Q, R0, t0, args.method, target_data, P_center=c_P)
+	run_case("3c. + outliers 10%", add_outliers(subsample(P_noisy, 0.3, rng), 0.1, rng), Q, R0, t0, args.method, target_data, P_center=c_P)
 
 if __name__ == "__main__":
 	main()

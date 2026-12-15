@@ -1,2 +1,47 @@
 # Spherical-ICP
-Project for Spatial AI 
+Project for Spatial AI
+
+## Setup
+Open3D needs Python 3.10-3.12:
+
+```sh
+uv venv --python 3.12 .venv
+uv pip install --python .venv/Scripts/python.exe numpy scipy open3d matplotlib
+```
+
+## Synthetic clouds (Tasks 1, 2, 4a)
+```sh
+python main.py --shape cube --method spherical --seed 0
+python main.py --shape sphere --method spherical --true-normals
+```
+
+## Bunny and MaiCity (Task 3)
+The data stays outside the repository, in `../Spherical-ICP-data/`:
+
+```
+Spherical-ICP-data/
+  bunny_a/   mesh_to_dataset run with seed 0, 6 cameras (target)
+  bunny_b/   mesh_to_dataset run with seed 1, 5 cameras (source)
+  mai_city/ply/   from mai_city.tar.gz (only the ply folder is needed)
+```
+
+Bunny, from the `mesh_to_dataset` folder of the professor's zip: two independent noisy runs, so no exact
+correspondences exist between the two clouds.
+
+```sh
+python mesh_to_dataset.py bunny.ply --scan-count 6 --scan-resolution 512 --noise-std 0.0005 --seed 0 --out ../bunny_a
+python mesh_to_dataset.py bunny.ply --scan-count 5 --scan-resolution 512 --noise-std 0.0005 --seed 1 --out ../bunny_b
+```
+
+MaiCity: download `mai_city.tar.gz` (3.7 GB) from https://www.ipb.uni-bonn.de/data/mai-city-dataset/ and extract
+`mai_city/ply` into the data folder.
+
+Run (each line prints success rate, mean and median RE and TE, iterations and times per method and perturbation):
+
+```sh
+python task3.py bunny --angles 5 10 20 30 --csv results/bunny_all.csv
+python task3.py bunny --region ears        # or flank: the professor's hint, the flank should be easier
+python task3.py maicity --sequence 00 --pairs 30 --csv results/maicity00.csv
+```
+
+Success thresholds: RE < 1 deg and TE < 1% of the Bunny size, or TE < 0.1 m on MaiCity (`--re-thr`, `--te-thr`).
