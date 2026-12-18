@@ -181,14 +181,23 @@ def fit_algebraic_spheres(points, normals, k=FIT_K, beta=1.0):
 MAX_STEP_DEG = 10.0
 
 
-def limit_step(delta_xi):
-	"""Scale the whole step (translation too) so that its rotation is at most MAX_STEP_DEG: the direction of the
-	Gauss-Newton step is kept, only its length shrinks."""
+def limit_step(delta_xi, max_trans=None):
+	"""Scale the whole step so that its rotation is at most MAX_STEP_DEG and its translation at most max_trans:
+	the direction of the Gauss-Newton step is kept, only its length shrinks (by the stricter of the two limits).
+
+	max_trans comes from icp: half of max_dist. A step longer than the association radius changes every
+	association at the next round, so the linearization no longer holds. It matters where one translation is
+	barely constrained (a small, nearly flat patch such as the Bunny ears): H has a tiny eigenvalue there and
+	the step can be huge with almost no rotation, which the rotation cap alone does not stop."""
+	scale = 1.0
 	angle = np.linalg.norm(delta_xi[3:])
 	max_angle = np.deg2rad(MAX_STEP_DEG)
 	if MAX_STEP_DEG > 0 and angle > max_angle:
-		delta_xi = delta_xi * (max_angle / angle)
-	return delta_xi
+		scale = max_angle / angle
+	shift = np.linalg.norm(delta_xi[:3])
+	if max_trans is not None and shift > max_trans:
+		scale = min(scale, max_trans / shift)
+	return delta_xi * scale
 
 
 def nearest_neighbors(tree, Q, P):
@@ -198,9 +207,9 @@ def nearest_neighbors(tree, Q, P):
 
 
 
-def align_point_to_point(p, q, q_normals=None):
+def align_point_to_point(p, q, q_normals=None, max_trans=None):
 	"""Align p to q by minimizing sum ||R p_i + t - q_i||^2. q_normals is unused (point-to-point needs no normals)."""
-	del q_normals
+	del q_normals, max_trans                                         # closed form: no step to limit
 	p_mean, q_mean = p.mean(axis=0), q.mean(axis=0)
 	H = (p - p_mean).T @ (q - q_mean)								# @ matrix multiplication line for column vectors. Using @ for sum of values. H is matrix of covariance between p and q
 	U, _, Vt = np.linalg.svd(H)										# svd: write H like a product of 3 matrices. U and Vt are orthogonal matrices, _ (=S we not need) is singular values
@@ -209,7 +218,7 @@ def align_point_to_point(p, q, q_normals=None):
 	t = q_mean - R @ p_mean
 	return R, t
 
-def align_point_to_plane(p, q, q_normals):
+def align_point_to_plane(p, q, q_normals, max_trans=None):
 	"""Align p to q by minimizing sum (n_i^T (R p_i + t - q_i))^2 via one Gauss-Newton step on SE(3)."""
 	if q_normals is None:
 		raise ValueError("point2plane requires target normals (Q_normals).")
@@ -221,7 +230,7 @@ def align_point_to_plane(p, q, q_normals):
 	# Least squares on J delta = -r instead of solve(J^T J, -J^T r): on a plane (in-plane motion) or a sphere
 	# (rotation about the center) some directions do not change the residual, J^T J is singular and solve crashes.
 	# lstsq returns the smallest delta, so the unobservable directions are left untouched.
-	delta_xi = limit_step(np.linalg.lstsq(J, -r, rcond=1e-6)[0])
+	delta_xi = limit_step(np.linalg.lstsq(J, -r, rcond=1e-6)[0], max_trans)
 
 	R = Rotation.from_rotvec(delta_xi[3:]).as_matrix()
 	t = delta_xi[:3]
@@ -247,7 +256,7 @@ def spherical_distance_and_grad(x_local, U):
 	return d, grad_d
 
 
-def align_spherical(p, q, q_spheres):
+def align_spherical(p, q, q_spheres, max_trans=None):
 	"""Align p to q by minimizing sum d_j(R p_i + t)^2 via one Gauss-Newton step on SE(3)."""
 	if q_spheres is None:
 		raise ValueError("spherical requires target algebraic spheres (Q_spheres).")
@@ -258,11 +267,11 @@ def align_spherical(p, q, q_spheres):
 	J_rot = np.cross(p, grad_d)
 	J = np.hstack((grad_d, J_rot))
 
-	delta_xi = limit_step(np.linalg.lstsq(J, -r, rcond=1e-6)[0])
+	delta_xi = limit_step(np.linalg.lstsq(J, -r, rcond=1e-6)[0], max_trans)
 	R = Rotation.from_rotvec(delta_xi[3:]).as_matrix()
 	t = delta_xi[:3]
 	return R, t
-# Maps the --method string to an alignment function. Every function has signature (p, q, q_normals) -> (R, t).
+# Maps the --method string to an alignment function. Every function has signature (p, q, q_normals, max_trans) -> (R, t).
 ALIGNMENT_FUNCTIONS = {
 	"point2point": align_point_to_point,
 	"point2plane": align_point_to_plane,
@@ -284,6 +293,7 @@ def icp(P, Q, method, Q_normals=None, max_iter=MAX_ITER, tol=1e-6, max_dist=None
 	with max_dist the RMSE is computed on the kept associations only.
 	"""
 	align = ALIGNMENT_FUNCTIONS[method]
+	max_trans = None if max_dist is None else 0.5 * max_dist          # translation cap of one step (limit_step)
 	tree = cKDTree(Q)
 	R_tot, t_tot = np.eye(3), np.zeros(3)
 	current = P.copy()
@@ -300,7 +310,7 @@ def icp(P, Q, method, Q_normals=None, max_iter=MAX_ITER, tol=1e-6, max_dist=None
 			iterations -= 1                                                # no correction applied in this round
 			break                                                          # 4. stop
 		q_normals = None if Q_normals is None else Q_normals[indices[keep]]
-		R, t = align(current[keep], q[keep], q_normals)                    # 2. correct
+		R, t = align(current[keep], q[keep], q_normals, max_trans)         # 2. correct
 		current = apply_transform(current, R, t)                           # 3. move
 		R_tot, t_tot = R @ R_tot, R @ t_tot + t
 	else:

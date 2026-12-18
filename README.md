@@ -17,7 +17,9 @@ python main.py --shape sphere --method spherical --true-normals
 
 Defaults: `--max-dist 0.3` drops associations longer than 0.3 (the outliers; 0.1 is too tight, it also drops inliers
 while the initial shift is up to 0.2), `--max-step 10` caps the rotation of each Gauss-Newton step (point2plane and
-spherical) at 10 degrees. `0` turns either off. `task3.py` takes `--max-step` too.
+spherical) at 10 degrees. `0` turns either off. `task3.py` takes `--max-step` too. When `max_dist` is set, the
+translation of each step is also capped at `max_dist / 2` (on the Bunny `max_dist` is off by default, so give it, e.g.
+`--max-dist 0.04` on the ears).
 
 ## Bunny and MaiCity (Task 3)
 The data stays outside the repository, in `../Spherical-ICP-data/`:
