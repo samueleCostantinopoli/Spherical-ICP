@@ -21,6 +21,14 @@ spherical) at 10 degrees. `0` turns either off. `task3.py` takes `--max-step` to
 translation of each step is also capped at `max_dist / 2` (on the Bunny `max_dist` is off by default, so give it, e.g.
 `--max-dist 0.04` on the ears).
 
+## Planar limit (Task 4a)
+```sh
+python planar_limit.py --plot    # tables + results/planar_limit.png
+```
+Radius from 0.1 to 1e15, then the plane: (1) our distance against ||x - c|| - r, both against 50 exact digits;
+(2) the fitted u4 against 1/(2R); (3) one spherical Gauss-Newton step against one point2plane step on the same
+associations (the difference shrinks like 1/R and is 0 at u4 = 0).
+
 ## Bunny and MaiCity (Task 3)
 The data stays outside the repository, in `../Spherical-ICP-data/`:
 
