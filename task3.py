@@ -19,6 +19,8 @@ from pathlib import Path
 
 import numpy as np
 import open3d as o3d
+
+import main as icp_module
 from scipy.spatial.transform import Rotation
 
 from main import (ALIGNMENT_FUNCTIONS, FIT_K, MAX_ITER, apply_transform, estimate_normals, fit_algebraic_spheres,
@@ -186,7 +188,7 @@ def run_maicity(args, rng):
 	last = n_scans - 1 - args.step
 	firsts = np.unique(np.linspace(0, last, min(args.pairs, last + 1)).astype(int))
 	print(f"maicity {args.sequence}: {n_scans} scans, {len(firsts)} pairs (i, i+{args.step}), voxel {args.voxel}, "
-	      f"max_dist {args.max_dist}, perturbation {args.angles} deg / {args.trans} m")
+	      f"max_dist {args.max_dist}, max step {args.max_step} deg, perturbation {args.angles} deg / {args.trans} m")
 
 	rows = []
 	for i in firsts:
@@ -227,6 +229,8 @@ def main():
 	parser.add_argument("--voxel", type=float, default=None, help="voxel size for downsampling")
 	parser.add_argument("--max-dist", type=float, default=None, help="discard associations longer than this")
 	parser.add_argument("--fit-k", type=int, default=FIT_K)
+	parser.add_argument("--max-step", type=float, default=icp_module.MAX_STEP_DEG,
+	                    help="largest rotation of one Gauss-Newton step in degrees; 0 turns the limit off")
 	parser.add_argument("--re-thr", type=float, default=1.0, help="success threshold on RE, degrees")
 	parser.add_argument("--te-thr", type=float, default=None,
 	                    help="success threshold on TE (default: 1%% of the Bunny size, 0.1 m on MaiCity)")
@@ -238,6 +242,7 @@ def main():
 	parser.add_argument("--seed", type=int, default=0)
 	parser.add_argument("--csv", default=None, help="save every trial in this CSV (for the plots)")
 	args = parser.parse_args()
+	icp_module.MAX_STEP_DEG = args.max_step
 
 	# Defaults that depend on the scale of the data: the Bunny is ~0.2 m wide, a MaiCity scan ~150 m.
 	bunny = args.dataset == "bunny"

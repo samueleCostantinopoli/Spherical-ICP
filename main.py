@@ -174,6 +174,23 @@ def fit_algebraic_spheres(points, normals, k=FIT_K, beta=1.0):
 	U = np.column_stack((u0, u13, u4)) / norm_factor[:, None]
 	return U
 # ---------------------------------------------------------------- ICP
+# Largest rotation of one Gauss-Newton step, in degrees (--max-step, 0 turns it off). The step is only valid where
+# the linearization holds: on the Bunny at 90 deg an unlimited first step rotated the cloud by 126 deg and every
+# later step made it worse (TE 0.16 -> 0.57 -> 6 -> 266 m). Same limit for point2plane and spherical, so the
+# comparison stays fair; point2point is a closed-form SVD and is not limited.
+MAX_STEP_DEG = 10.0
+
+
+def limit_step(delta_xi):
+	"""Scale the whole step (translation too) so that its rotation is at most MAX_STEP_DEG: the direction of the
+	Gauss-Newton step is kept, only its length shrinks."""
+	angle = np.linalg.norm(delta_xi[3:])
+	max_angle = np.deg2rad(MAX_STEP_DEG)
+	if MAX_STEP_DEG > 0 and angle > max_angle:
+		delta_xi = delta_xi * (max_angle / angle)
+	return delta_xi
+
+
 def nearest_neighbors(tree, Q, P):
 	"""For each point in P, find the nearest neighbor in Q. Return the matched points, distances and indices."""
 	distances, indices = tree.query(P)
@@ -204,7 +221,7 @@ def align_point_to_plane(p, q, q_normals):
 	# Least squares on J delta = -r instead of solve(J^T J, -J^T r): on a plane (in-plane motion) or a sphere
 	# (rotation about the center) some directions do not change the residual, J^T J is singular and solve crashes.
 	# lstsq returns the smallest delta, so the unobservable directions are left untouched.
-	delta_xi = np.linalg.lstsq(J, -r, rcond=1e-6)[0]
+	delta_xi = limit_step(np.linalg.lstsq(J, -r, rcond=1e-6)[0])
 
 	R = Rotation.from_rotvec(delta_xi[3:]).as_matrix()
 	t = delta_xi[:3]
@@ -241,7 +258,7 @@ def align_spherical(p, q, q_spheres):
 	J_rot = np.cross(p, grad_d)
 	J = np.hstack((grad_d, J_rot))
 
-	delta_xi = np.linalg.lstsq(J, -r, rcond=1e-6)[0]
+	delta_xi = limit_step(np.linalg.lstsq(J, -r, rcond=1e-6)[0])
 	R = Rotation.from_rotvec(delta_xi[3:]).as_matrix()
 	t = delta_xi[:3]
 	return R, t
@@ -305,10 +322,10 @@ def translation_error(t_est, t_true):
 
 
 # ---------------------------------------------------------------- the 3 test cases
-def run_case(name, P, Q, R_true, t_true, method, Q_normals=None, P_center=None):
+def run_case(name, P, Q, R_true, t_true, method, Q_normals=None, P_center=None, max_dist=None):
 	"""P_center (sphere only): center of the sphere P is sampled from. A rotation about the center is unobservable
 	and moves t too, so on the sphere only the center error ||R c_P + t|| (true center: origin) is meaningful."""
-	R, t, errors, iters = icp(P, Q, method, Q_normals=Q_normals)
+	R, t, errors, iters = icp(P, Q, method, Q_normals=Q_normals, max_dist=max_dist)
 	note = "  (not converged)" if iters == MAX_ITER else ""
 	if P_center is not None:
 		note = f"  center err {np.linalg.norm(R @ P_center + t):.2e}" + note
@@ -352,6 +369,7 @@ def check_spherical_jacobian(p, q, U, eps=1e-7):
 	print(f"  [Fase 2] Jacobian finite-diff max err: {max_err:.2e}")
 
 def main():
+	global MAX_STEP_DEG
 	parser = argparse.ArgumentParser()
 	parser.add_argument("--method", choices=ALIGNMENT_FUNCTIONS, default="point2point")
 	parser.add_argument("--shape", choices=["sphere", "plane", "cube", "planes"], default="cube")
@@ -360,16 +378,24 @@ def main():
 	parser.add_argument("--true-normals", action="store_true",
 	                    help="use the exact normals of the synthetic shape instead of PCA, "
 	                         "to separate the error of the method from the error of the normals")
+	parser.add_argument("--max-dist", type=float, default=0.3,
+	                    help="discard associations longer than this (shapes 1 wide, initial shift up to 0.2: 0.1 also drops inliers); "
+	                         "0 keeps them all")
+	parser.add_argument("--max-step", type=float, default=MAX_STEP_DEG,
+	                    help="largest rotation of one Gauss-Newton step in degrees; 0 turns the limit off")
 	parser.add_argument("--seed", type=int, default=None,
 	                    help="Seed for reproducible data; omit it to randomize each run")
 	args = parser.parse_args()
+	MAX_STEP_DEG = args.max_step
+	max_dist = args.max_dist or None
 
 	# Without --seed draw one and print it, so a run that goes wrong can be repeated with --seed <value>.
 	seed = args.seed if args.seed is not None else int(np.random.default_rng().integers(2**31))
 	rng = np.random.default_rng(seed)
 	Q = create_cloud(args.shape, args.n, rng=rng)
 	Q_normals = true_normals(args.shape, Q) if args.true_normals else estimate_normals(Q, k=20)
-	print(f"{args.shape}, {args.method}, seed {seed}, normals {'true' if args.true_normals else 'PCA'}, fit k {args.fit_k}")
+	print(f"{args.shape}, {args.method}, seed {seed}, normals {'true' if args.true_normals else 'PCA'}, fit k {args.fit_k}, "
+	      f"max_dist {max_dist}, max step {MAX_STEP_DEG} deg")
 	check_sphere_fit(Q, Q_normals, args.shape, k=args.fit_k)
 
 	if args.method == "spherical":
@@ -388,22 +414,22 @@ def main():
 	# 1. ground truth -> ground truth: the result should be R = I, t = 0
 	sphere = args.shape == "sphere"
 	run_case("1. Q su Q", Q.copy(), Q, np.eye(3), np.zeros(3), args.method, target_data,
-	         P_center=np.zeros(3) if sphere else None)
+	         P_center=np.zeros(3) if sphere else None, max_dist=max_dist)
 
 	# 2. known transformation without noise: P = R0^T (Q - t0), so the result should be (R0, t0)
 	R0, t0 = random_transform(rng=rng)
 	P = (Q - t0) @ R0          # row by row: R0^T (q - t0)
 	c_P = -R0.T @ t0 if sphere else None   # where the center of the sphere (origin) goes in the frame of P
-	run_case("2. known transformation", P, Q, R0, t0, args.method, target_data, P_center=c_P)
+	run_case("2. known transformation", P, Q, R0, t0, args.method, target_data, P_center=c_P, max_dist=max_dist)
 
 	# 3. noise, subsampling, outliers (on P: Q remains the reference).
 	# P is a NEW sample of the same shape, not a copy of Q: no exact point correspondences exist,
 	# as with two real scans (and as the README asks for the Bunny). A copy would favour point-to-point.
 	P_new = (create_cloud(args.shape, args.n, rng=rng) - t0) @ R0
 	P_noisy = add_noise(P_new, sigma=0.01, rng=rng)
-	run_case("3a. new sample + noise 0.01", P_noisy, Q, R0, t0, args.method, target_data, P_center=c_P)
-	run_case("3b. + keep 30% of the points", subsample(P_noisy, 0.3, rng), Q, R0, t0, args.method, target_data, P_center=c_P)
-	run_case("3c. + outliers 10%", add_outliers(subsample(P_noisy, 0.3, rng), 0.1, rng), Q, R0, t0, args.method, target_data, P_center=c_P)
+	run_case("3a. new sample + noise 0.01", P_noisy, Q, R0, t0, args.method, target_data, P_center=c_P, max_dist=max_dist)
+	run_case("3b. + keep 30% of the points", subsample(P_noisy, 0.3, rng), Q, R0, t0, args.method, target_data, P_center=c_P, max_dist=max_dist)
+	run_case("3c. + outliers 10%", add_outliers(subsample(P_noisy, 0.3, rng), 0.1, rng), Q, R0, t0, args.method, target_data, P_center=c_P, max_dist=max_dist)
 
 if __name__ == "__main__":
 	main()
