@@ -1,4 +1,4 @@
-"""Task 3: registration on the Stanford Bunny and on MaiCity with point2point, point2plane (and spherical).
+"""Task 3: registration on the Stanford Bunny and on MaiCity with point2point, point2plane, spherical and quadric2quadric.
 
 Bunny:   two independent noisy clouds of the mesh (mesh_to_dataset with two seeds and camera sets, so no exact
          correspondences exist); one is moved with a known transform and registered back.
@@ -24,7 +24,7 @@ import main as icp_module
 from scipy.spatial.transform import Rotation
 
 from main import (ALIGNMENT_FUNCTIONS, FIT_K, MAX_ITER, apply_transform, estimate_normals, fit_algebraic_spheres,
-                  icp, rotation_error_deg, translation_error)
+                  icp, rotate_spheres, rotation_error_deg, translation_error)
 
 
 # ---------------------------------------------------------------- loading
@@ -89,11 +89,19 @@ def prepare_target(Q, method, viewpoint=None, fit_k=FIT_K):
 	return data, time.perf_counter() - start
 
 
-def register(P, Q, method, data, max_dist):
+def prepare_source(P, method, viewpoint=None, fit_k=FIT_K):
+	"""quadric2quadric only: the spheres of the source, in the frame of P before it is moved (rotate_spheres
+	turns them with the cloud). None for the other methods. Returns (spheres, seconds)."""
+	if method != "quadric2quadric":
+		return None, 0.0
+	return prepare_target(P, method, viewpoint, fit_k)
+
+
+def register(P, Q, method, data, max_dist, P_spheres=None):
 	"""ICP with timing. Never raises: a failed run counts as a failure."""
 	start = time.perf_counter()
 	try:
-		R, t, _, iters = icp(P, Q, method, Q_normals=data, max_dist=max_dist)
+		R, t, _, iters = icp(P, Q, method, Q_normals=data, max_dist=max_dist, P_spheres=P_spheres)
 	except (RuntimeError, np.linalg.LinAlgError):
 		R, t, iters = np.full((3, 3), np.nan), np.full(3, np.nan), MAX_ITER
 	return R, t, iters, time.perf_counter() - start
@@ -103,7 +111,7 @@ def register(P, Q, method, data, max_dist):
 def summary(rows, re_thr, te_thr):
 	"""Print one line per (method, level): success rate, mean and median RE and TE, iterations, ICP time."""
 	print(f"\n  success: RE < {re_thr} deg and TE < {te_thr}")
-	print(f"  {'method':<12} {'level':>7} {'n':>4} {'success':>8} {'RE mean':>9} {'RE med':>8} "
+	print(f"  {'method':<15} {'level':>7} {'n':>4} {'success':>8} {'RE mean':>9} {'RE med':>8} "
 	      f"{'TE mean':>9} {'TE med':>9} {'iter':>5} {'ICP ms':>7} {'prep ms':>8}")
 	keys = sorted({(r["method"], r["level"]) for r in rows}, key=lambda k: (list(ALIGNMENT_FUNCTIONS).index(k[0]), k[1]))
 	for method, level in keys:
@@ -112,7 +120,7 @@ def summary(rows, re_thr, te_thr):
 		te = np.array([r["TE"] for r in sel])
 		ok = np.nan_to_num(re, nan=np.inf) < re_thr
 		ok &= np.nan_to_num(te, nan=np.inf) < te_thr
-		print(f"  {method:<12} {level:>7g} {len(sel):>4} {100 * ok.mean():>7.0f}% {np.nanmean(re):>9.3f} "
+		print(f"  {method:<15} {level:>7g} {len(sel):>4} {100 * ok.mean():>7.0f}% {np.nanmean(re):>9.3f} "
 		      f"{np.nanmedian(re):>8.3f} {np.nanmean(te):>9.2e} {np.nanmedian(te):>9.2e} "
 		      f"{np.median([r['iters'] for r in sel]):>5.0f} {1000 * np.mean([r['icp_s'] for r in sel]):>7.0f} "
 		      f"{1000 * np.mean([r['prep_s'] for r in sel]):>8.0f}")
@@ -164,13 +172,17 @@ def run_bunny(args, rng):
 		# the "away from the centroid" orientation flips at random, which breaks the spheres (u4 changes sign).
 		target_data, prep_s = prepare_target(Q, method, fit_k=args.fit_k)
 		target_data = None if target_data is None else target_data[in_Q]
+		source_data, prep_p = prepare_source(P, method, fit_k=args.fit_k)       # same for the source (quadric2quadric)
+		source_data = None if source_data is None else source_data[in_P]
+		prep_s += prep_p
 		Q_part, P_part = Q[in_Q], P[in_P]
 		for angle in args.angles:
 			translation = args.trans * angle / max(args.angles)          # translation grows with the angle
 			for trial in range(args.trials):
 				R0, t0 = perturbation(angle, translation, np.random.default_rng([args.seed, trial, int(angle * 100)]))
 				P_moved = (P_part - t0) @ R0                               # row by row R0^T (p - t0): answer (R0, t0)
-				R, t, iters, icp_s = register(P_moved, Q_part, method, target_data, args.max_dist)
+				P_spheres = None if source_data is None else rotate_spheres(source_data, R0.T)
+				R, t, iters, icp_s = register(P_moved, Q_part, method, target_data, args.max_dist, P_spheres)
 				rows.append(dict(dataset="bunny", region=args.region, method=method, level=angle, trial=trial,
 				                 RE=rotation_error_deg(R, R0), TE=translation_error(t, t0),
 				                 iters=iters, icp_s=icp_s, prep_s=prep_s))
@@ -198,12 +210,15 @@ def run_maicity(args, rng):
 		T_gt = np.linalg.inv(poses[i]) @ poses[j]                              # frame j -> frame i
 		for method in methods_of(args.method):
 			target_data, prep_s = prepare_target(Q, method, viewpoint=np.zeros(3), fit_k=args.fit_k)  # sensor at origin
+			source_data, prep_p = prepare_source(P, method, viewpoint=np.zeros(3), fit_k=args.fit_k)
+			prep_s += prep_p
 			for angle in args.angles:
 				translation = args.trans * angle / max(args.angles)
 				dR, dt = perturbation(angle, translation, np.random.default_rng([args.seed, int(i), int(angle * 100)]))
 				T_init = T_gt @ to_matrix(dR, dt)                              # ground truth plus perturbation
 				P_init = apply_transform(P, T_init[:3, :3], T_init[:3, 3])
-				R, t, iters, icp_s = register(P_init, Q, method, target_data, args.max_dist)
+				P_spheres = None if source_data is None else rotate_spheres(source_data, T_init[:3, :3])
+				R, t, iters, icp_s = register(P_init, Q, method, target_data, args.max_dist, P_spheres)
 				T_est = to_matrix(R, t) @ T_init                               # ICP correction on top of the guess
 				rows.append(dict(dataset=f"maicity{args.sequence}", pair=int(i), method=method, level=angle,
 				                 RE=rotation_error_deg(T_est[:3, :3], T_gt[:3, :3]),

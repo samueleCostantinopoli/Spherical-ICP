@@ -29,6 +29,18 @@ Radius from 0.1 to 1e15, then the plane: (1) our distance against ||x - c|| - r,
 (2) the fitted u4 against 1/(2R); (3) one spherical Gauss-Newton step against one point2plane step on the same
 associations (the difference shrinks like 1/R and is 0 at u4 = 0).
 
+## Quadric-to-quadric
+```sh
+python main.py --shape cube --method quadric2quadric --seed 0
+```
+Spheres on both clouds. The source spheres are fitted once, in the frame of the source, and then only turned with
+the pose (u0 and u4 do not change, u1:3 rotates). The error is symmetric: each source point against the sphere of its
+nearest target point (as spherical) plus each target point against the sphere of its nearest source point. Each half
+is divided by the square root of its size, so the two weigh the same. The planar limit holds as for spherical, since
+both halves use the same stable distance. `main.py` also checks the Jacobian of the reverse half against finite
+differences. In `task3.py` the source spheres are fitted like the target ones (whole Bunny, then cropped; MaiCity
+with the sensor as viewpoint).
+
 ## Bunny and MaiCity (Task 3)
 The data stays outside the repository, in `../Spherical-ICP-data/`:
 

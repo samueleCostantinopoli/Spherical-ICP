@@ -271,11 +271,51 @@ def align_spherical(p, q, q_spheres, max_trans=None):
 	R = Rotation.from_rotvec(delta_xi[3:]).as_matrix()
 	t = delta_xi[:3]
 	return R, t
-# Maps the --method string to an alignment function. Every function has signature (p, q, q_normals, max_trans) -> (R, t).
+
+
+def rotate_spheres(U, R):
+	"""Spheres of a cloud after the cloud is rotated by R (and moved by any t): in local coordinates around each
+	point only the linear part u1:3 turns, u0 and u4 (the distance and the curvature) do not change."""
+	U = U.copy()
+	U[:, 1:4] = U[:, 1:4] @ R.T
+	return U
+
+
+def quadric_to_quadric_system(p, q, q_spheres, q_rev, p_rev, p_spheres_rev):
+	"""Residuals and Jacobian (rows of [d rho, d theta]) of the symmetric quadric-to-quadric error:
+
+	forward: d_Qj(R p_i + t)  each source point against the sphere of its nearest target point (as spherical);
+	reverse: d_Pi(q_j)        each target point against the sphere of its nearest source point, a sphere that moves
+	                          with the source. Moving the sphere by (dR, dt) is the same as moving q by the inverse:
+	                          d(dR^T (q - dt) - p) ~ d(q - p - dt - dtheta x q), so J = -[grad_d, q x grad_d].
+	Each half is divided by sqrt(its size): the two halves weigh the same even when one cloud is much denser."""
+	r_f, g_f = spherical_distance_and_grad(p - q, q_spheres)
+	J_f = np.hstack((g_f, np.cross(p, g_f)))
+	r_r, g_r = spherical_distance_and_grad(q_rev - p_rev, p_spheres_rev)
+	J_r = -np.hstack((g_r, np.cross(q_rev, g_r)))
+	w_f, w_r = 1.0 / np.sqrt(len(r_f)), 1.0 / np.sqrt(len(r_r))
+	return np.concatenate((w_f * r_f, w_r * r_r)), np.vstack((w_f * J_f, w_r * J_r))
+
+
+def align_quadric_to_quadric(p, q, q_spheres, max_trans=None, reverse=None):
+	"""Spheres on both clouds; one Gauss-Newton step on the symmetric error of quadric_to_quadric_system.
+	reverse = (q_rev, p_rev, p_spheres_rev): the reverse associations, built by icp (target -> nearest source)."""
+	if q_spheres is None or reverse is None:
+		raise ValueError("quadric2quadric requires the spheres of both clouds.")
+	r, J = quadric_to_quadric_system(p, q, q_spheres, *reverse)
+	delta_xi = limit_step(np.linalg.lstsq(J, -r, rcond=1e-6)[0], max_trans)
+	R = Rotation.from_rotvec(delta_xi[3:]).as_matrix()
+	t = delta_xi[:3]
+	return R, t
+
+
+# Maps the --method string to an alignment function. Every function has signature (p, q, q_normals, max_trans) -> (R, t);
+# quadric2quadric also takes reverse=, the reverse associations that icp builds for it.
 ALIGNMENT_FUNCTIONS = {
 	"point2point": align_point_to_point,
 	"point2plane": align_point_to_plane,
 	"spherical": align_spherical,
+	"quadric2quadric": align_quadric_to_quadric,
 }
 
 
@@ -283,7 +323,7 @@ ALIGNMENT_FUNCTIONS = {
 MAX_ITER = 50
 
 
-def icp(P, Q, method, Q_normals=None, max_iter=MAX_ITER, tol=1e-6, max_dist=None):
+def icp(P, Q, method, Q_normals=None, max_iter=MAX_ITER, tol=1e-6, max_dist=None, P_spheres=None):
 	"""Register P to Q with the selected alignment method. Returns R, t (Q ≈ R P + t), errors, iterations.
 
 	errors[k] is the RMSE of the nearest-neighbor distances before correction k; the last entry is the RMSE
@@ -291,8 +331,13 @@ def icp(P, Q, method, Q_normals=None, max_iter=MAX_ITER, tol=1e-6, max_dist=None
 	max_dist: associations longer than this are discarded (step 6 of our algorithm). Needed when the two clouds
 	overlap only in part, as two LiDAR scans: a point with no counterpart would pull the pose. None keeps all;
 	with max_dist the RMSE is computed on the kept associations only.
+	P_spheres (quadric2quadric only): spheres of P in the frame P is given in; None fits them here (PCA normals,
+	oriented away from the centroid). They are fitted once and then only turned with the pose (rotate_spheres).
 	"""
 	align = ALIGNMENT_FUNCTIONS[method]
+	symmetric = method == "quadric2quadric"
+	if symmetric and P_spheres is None:
+		P_spheres = fit_algebraic_spheres(P, estimate_normals(P, k=20))
 	max_trans = None if max_dist is None else 0.5 * max_dist          # translation cap of one step (limit_step)
 	tree = cKDTree(Q)
 	R_tot, t_tot = np.eye(3), np.zeros(3)
@@ -310,7 +355,15 @@ def icp(P, Q, method, Q_normals=None, max_iter=MAX_ITER, tol=1e-6, max_dist=None
 			iterations -= 1                                                # no correction applied in this round
 			break                                                          # 4. stop
 		q_normals = None if Q_normals is None else Q_normals[indices[keep]]
-		R, t = align(current[keep], q[keep], q_normals, max_trans)         # 2. correct
+		if symmetric:                                                      # 1b. associate target -> source too
+			dist_r, idx_r = cKDTree(current).query(Q)
+			keep_r = np.ones(len(Q), bool) if max_dist is None else dist_r < max_dist
+			if keep_r.sum() < 6:
+				raise RuntimeError(f"only {keep_r.sum()} reverse associations within max_dist={max_dist}")
+			reverse = (Q[keep_r], current[idx_r[keep_r]], rotate_spheres(P_spheres[idx_r[keep_r]], R_tot))
+			R, t = align(current[keep], q[keep], q_normals, max_trans, reverse=reverse)
+		else:
+			R, t = align(current[keep], q[keep], q_normals, max_trans)     # 2. correct
 		current = apply_transform(current, R, t)                           # 3. move
 		R_tot, t_tot = R @ R_tot, R @ t_tot + t
 	else:
@@ -332,10 +385,11 @@ def translation_error(t_est, t_true):
 
 
 # ---------------------------------------------------------------- the 3 test cases
-def run_case(name, P, Q, R_true, t_true, method, Q_normals=None, P_center=None, max_dist=None):
+def run_case(name, P, Q, R_true, t_true, method, Q_normals=None, P_center=None, max_dist=None, P_spheres=None):
 	"""P_center (sphere only): center of the sphere P is sampled from. A rotation about the center is unobservable
-	and moves t too, so on the sphere only the center error ||R c_P + t|| (true center: origin) is meaningful."""
-	R, t, errors, iters = icp(P, Q, method, Q_normals=Q_normals, max_dist=max_dist)
+	and moves t too, so on the sphere only the center error ||R c_P + t|| (true center: origin) is meaningful.
+	P_spheres: spheres of the source (quadric2quadric only)."""
+	R, t, errors, iters = icp(P, Q, method, Q_normals=Q_normals, max_dist=max_dist, P_spheres=P_spheres)
 	note = "  (not converged)" if iters == MAX_ITER else ""
 	if P_center is not None:
 		note = f"  center err {np.linalg.norm(R @ P_center + t):.2e}" + note
@@ -378,6 +432,23 @@ def check_spherical_jacobian(p, q, U, eps=1e-7):
 	max_err = np.max(np.abs(J_ana - J_num))
 	print(f"  [Fase 2] Jacobian finite-diff max err: {max_err:.2e}")
 
+
+def check_q2q_jacobian(p, q, q_spheres, p_spheres, eps=1e-7):
+	"""The Jacobian of quadric_to_quadric_system against central finite differences, moving the source
+	points AND their spheres by the same small (dR, dt). Here p_i pairs with q_i in both directions."""
+	_, J_ana = quadric_to_quadric_system(p, q, q_spheres, q, p, p_spheres)
+	J_num = np.zeros_like(J_ana)
+	for col in range(6):
+		res = []
+		for sign in (1.0, -1.0):
+			d_xi = np.zeros(6)
+			d_xi[col] = sign * eps
+			dR = Rotation.from_rotvec(d_xi[3:]).as_matrix()
+			p_moved = apply_transform(p, dR, d_xi[:3])
+			res.append(quadric_to_quadric_system(p_moved, q, q_spheres, q, p_moved, rotate_spheres(p_spheres, dR))[0])
+		J_num[:, col] = (res[0] - res[1]) / (2.0 * eps)
+	print(f"  [q2q] quadric2quadric Jacobian finite-diff max err: {np.max(np.abs(J_ana - J_num)):.2e}")
+
 def main():
 	global MAX_STEP_DEG
 	parser = argparse.ArgumentParser()
@@ -408,7 +479,7 @@ def main():
 	      f"max_dist {max_dist}, max step {MAX_STEP_DEG} deg")
 	check_sphere_fit(Q, Q_normals, args.shape, k=args.fit_k)
 
-	if args.method == "spherical":
+	if args.method in ("spherical", "quadric2quadric"):
 		Q_spheres = fit_algebraic_spheres(Q, Q_normals, k=args.fit_k, beta=1.0)
 		check_spherical_jacobian(Q + 0.02, Q, Q_spheres)
 		target_data = Q_spheres
@@ -417,6 +488,20 @@ def main():
 	else:
 		target_data = None
 
+	def source_spheres(P, R0=np.eye(3), t0=np.zeros(3)):
+		"""quadric2quadric: spheres of the source P = R0^T (X - t0), with the same kind of normals as the target.
+		True normals come from the canonical points X = R0 P + t0 and are turned like P."""
+		if args.method != "quadric2quadric":
+			return None
+		if args.true_normals:
+			normals = true_normals(args.shape, P @ R0.T + t0) @ R0
+		else:
+			normals = estimate_normals(P, k=20)
+		return fit_algebraic_spheres(P, normals, k=args.fit_k, beta=1.0)
+
+	if args.method == "quadric2quadric":
+		check_q2q_jacobian(Q + 0.02, Q, Q_spheres, Q_spheres)
+
 	if args.shape in ("sphere", "plane"):
 		print("  note: symmetric shape, RE and TE include motions that leave the surface unchanged "
 		      "(rotation about the center of the sphere, sliding and turning in the plane)")
@@ -424,22 +509,26 @@ def main():
 	# 1. ground truth -> ground truth: the result should be R = I, t = 0
 	sphere = args.shape == "sphere"
 	run_case("1. Q su Q", Q.copy(), Q, np.eye(3), np.zeros(3), args.method, target_data,
-	         P_center=np.zeros(3) if sphere else None, max_dist=max_dist)
+	         P_center=np.zeros(3) if sphere else None, max_dist=max_dist, P_spheres=source_spheres(Q))
 
 	# 2. known transformation without noise: P = R0^T (Q - t0), so the result should be (R0, t0)
 	R0, t0 = random_transform(rng=rng)
 	P = (Q - t0) @ R0          # row by row: R0^T (q - t0)
 	c_P = -R0.T @ t0 if sphere else None   # where the center of the sphere (origin) goes in the frame of P
-	run_case("2. known transformation", P, Q, R0, t0, args.method, target_data, P_center=c_P, max_dist=max_dist)
+	run_case("2. known transformation", P, Q, R0, t0, args.method, target_data, P_center=c_P, max_dist=max_dist,
+	         P_spheres=source_spheres(P, R0, t0))
 
 	# 3. noise, subsampling, outliers (on P: Q remains the reference).
 	# P is a NEW sample of the same shape, not a copy of Q: no exact point correspondences exist,
 	# as with two real scans (and as the README asks for the Bunny). A copy would favour point-to-point.
 	P_new = (create_cloud(args.shape, args.n, rng=rng) - t0) @ R0
 	P_noisy = add_noise(P_new, sigma=0.01, rng=rng)
-	run_case("3a. new sample + noise 0.01", P_noisy, Q, R0, t0, args.method, target_data, P_center=c_P, max_dist=max_dist)
-	run_case("3b. + keep 30% of the points", subsample(P_noisy, 0.3, rng), Q, R0, t0, args.method, target_data, P_center=c_P, max_dist=max_dist)
-	run_case("3c. + outliers 10%", add_outliers(subsample(P_noisy, 0.3, rng), 0.1, rng), Q, R0, t0, args.method, target_data, P_center=c_P, max_dist=max_dist)
+	P_sub = subsample(P_noisy, 0.3, rng)
+	P_out = add_outliers(subsample(P_noisy, 0.3, rng), 0.1, rng)
+	for name, P_case in (("3a. new sample + noise 0.01", P_noisy), ("3b. + keep 30% of the points", P_sub),
+	                     ("3c. + outliers 10%", P_out)):
+		run_case(name, P_case, Q, R0, t0, args.method, target_data, P_center=c_P, max_dist=max_dist,
+		         P_spheres=source_spheres(P_case, R0, t0))
 
 if __name__ == "__main__":
 	main()
