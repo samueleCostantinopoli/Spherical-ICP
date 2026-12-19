@@ -1,4 +1,4 @@
-"""Task 4a, planar limit: the spherical residual must stay stable while the sphere becomes a plane (u4 -> 0).
+"""Planar limit: the spherical residual must stay stable while the sphere becomes a plane (u4 -> 0).
 
 Three checks, with the radius R growing from 0.1 to 1e15 and then the plane itself (u4 = 0):
   1. Distance. Sphere tangent at the origin with outward normal n: s(x) = n^T x + u4 ||x||^2, u4 = 1/(2R) (Pratt

@@ -1,4 +1,4 @@
-"""Task 3: registration on the Stanford Bunny and on MaiCity with point2point, point2plane, spherical and quadric2quadric.
+"""Registration on the Stanford Bunny and on MaiCity with point2point, point2plane, spherical and quadric2quadric.
 
 Bunny:   two independent noisy clouds of the mesh (mesh_to_dataset with two seeds and camera sets, so no exact
          correspondences exist); one is moved with a known transform and registered back.

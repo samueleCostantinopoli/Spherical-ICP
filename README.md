@@ -9,7 +9,7 @@ uv venv --python 3.12 .venv
 uv pip install --python .venv/Scripts/python.exe numpy scipy open3d matplotlib
 ```
 
-## Synthetic clouds (Tasks 1, 2, 4a)
+## Synthetic clouds
 ```sh
 python main.py --shape cube --method spherical --seed 0
 python main.py --shape sphere --method spherical --true-normals
@@ -21,7 +21,7 @@ spherical) at 10 degrees. `0` turns either off. `task3.py` takes `--max-step` to
 translation of each step is also capped at `max_dist / 2` (on the Bunny `max_dist` is off by default, so give it, e.g.
 `--max-dist 0.04` on the ears).
 
-## Planar limit (Task 4a)
+## Planar limit
 ```sh
 python planar_limit.py --plot    # tables + results/planar_limit.png
 ```
@@ -41,7 +41,7 @@ both halves use the same stable distance. `main.py` also checks the Jacobian of 
 differences. In `task3.py` the source spheres are fitted like the target ones (whole Bunny, then cropped; MaiCity
 with the sensor as viewpoint).
 
-## Bunny and MaiCity (Task 3)
+## Bunny and MaiCity
 The data stays outside the repository, in `../Spherical-ICP-data/`:
 
 ```
