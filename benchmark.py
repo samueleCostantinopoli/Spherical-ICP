@@ -9,9 +9,9 @@ declared thresholds. On the Bunny TE is the shift of the center of the registere
 also keeps TE_origin, the error of t at the origin of the frame. On MaiCity the origin is the sensor, so TE is ||t - t_gt||. Runtime is split into preparation (kd-tree aside: normals, spheres) and ICP.
 
 Examples
-  python task3.py bunny   --data ../Spherical-ICP-data --angles 5 10 20 30
-  python task3.py bunny   --data ../Spherical-ICP-data --region ears
-  python task3.py maicity --data ../Spherical-ICP-data --sequence 00 --pairs 50
+  python benchmark.py bunny   --data ../Spherical-ICP-data --angles 5 10 20 30
+  python benchmark.py bunny   --data ../Spherical-ICP-data --region ears
+  python benchmark.py maicity --data ../Spherical-ICP-data --sequence 00 --pairs 50
 """
 import argparse
 import csv

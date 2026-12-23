@@ -3,14 +3,14 @@
   python experiments.py synthetic   # cube and planes: perturbation, noise and outlier sweeps
   python experiments.py edges       # cube: error of the local model and of the pose, near the edges and on the faces
   python experiments.py bunny       # whole Bunny, flank and ears, on 10 independent pairs of clouds
-  python experiments.py plots       # figures and tables from the CSV files in results/experiments/
+  python experiments.py plots       # figures (figures/) and tables from the CSV files in results/experiments/
 
 Every trial has its own seed, built from the settings, so all the methods see the same clouds and the same
 perturbation and any trial can be repeated alone. Trials run in parallel: ICP times are NOT measured here (they
-would be distorted), use task3.py for them.
+would be distorted), use benchmark.py for them.
 
 Success thresholds: RE < 1 deg and TE < 1% of the size (synthetic: the side, 1; Bunny: diagonal of the part).
-On the Bunny success uses TE_center, as task3.py; TE is kept to show why:
+On the Bunny success uses TE_center, as benchmark.py; TE is kept to show why:
   TE         at the origin of the frame, ||t - t0||. The origin is about 17 cm from the ears, so a rotation error of
              0.5 deg alone moves it by 1.5 mm: with a small part far from the origin TE mostly repeats RE;
   TE_center  at the center of the registered part, ||(R c + t) - (R0 c + t0)||: how far the part itself ends up.
@@ -31,10 +31,11 @@ from scipy.spatial import cKDTree
 
 from main import (ALIGNMENT_FUNCTIONS, add_noise, add_outliers, create_cloud, estimate_normals, fit_algebraic_spheres,
                   icp, rotate_spheres, rotation_error_deg, spherical_distance_and_grad, translation_error)
-from task3 import crop_region, load_bunny_run, perturbation, voxel_downsample
+from benchmark import crop_region, load_bunny_run, perturbation, voxel_downsample
 
 METHODS = list(ALIGNMENT_FUNCTIONS)
-OUT = Path("results/experiments")
+OUT = Path("results/experiments")                                       # CSV files, not in git
+FIGURES = Path("figures")                                               # in git, shown in the README
 DATA = Path("../Spherical-ICP-data/bunny_pairs")
 
 N_POINTS = 2000
@@ -237,8 +238,9 @@ def finish(fig, axes, name):
 	handles, labels = axes[0].get_legend_handles_labels()
 	fig.legend(handles, labels, loc="upper center", ncol=4, frameon=False, bbox_to_anchor=(0.5, 1.0))
 	fig.tight_layout(rect=(0, 0, 1, 0.92))
-	fig.savefig(OUT / f"{name}.png", dpi=170)
-	print(OUT / f"{name}.png")
+	FIGURES.mkdir(exist_ok=True)
+	fig.savefig(FIGURES / f"{name}.png", dpi=170)
+	print(FIGURES / f"{name}.png")
 
 
 def success_panel(ax, rows, title, xlabel, te_key="TE"):

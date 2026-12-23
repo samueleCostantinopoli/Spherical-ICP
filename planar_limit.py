@@ -11,7 +11,7 @@ Three checks, with the radius R growing from 0.1 to 1e15 and then the plane itse
      spherical turns into point2plane with no special case in the code.
 
   python planar_limit.py            # prints the three tables
-  python planar_limit.py --plot     # also saves results/planar_limit.png
+  python planar_limit.py --plot     # also saves figures/planar_limit.png
 """
 import argparse
 from decimal import Decimal, getcontext
@@ -154,8 +154,8 @@ def main():
 	s = check_step(rng)
 	if args.plot:
 		from pathlib import Path
-		Path("results").mkdir(exist_ok=True)
-		plot(d, f, s, "results/planar_limit.png")
+		Path("figures").mkdir(exist_ok=True)
+		plot(d, f, s, "figures/planar_limit.png")
 
 
 if __name__ == "__main__":
