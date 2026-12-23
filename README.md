@@ -70,4 +70,29 @@ python task3.py bunny --region ears        # or flank: the professor's hint, the
 python task3.py maicity --sequence 00 --pairs 30 --csv results/maicity00.csv
 ```
 
-Success thresholds: RE < 1 deg and TE < 1% of the Bunny size, or TE < 0.1 m on MaiCity (`--re-thr`, `--te-thr`).
+Success thresholds: RE < 1 deg and TE < 1% of the Bunny size (of the part, with `--region`), or TE < 0.1 m on MaiCity
+(`--re-thr`, `--te-thr`). On the Bunny TE is the shift of the center of the registered part: the origin of the frame is
+about 17 cm from the ears, so there TE would mostly repeat the rotation error (still in the CSV as `TE_origin`).
+
+## Experiments
+All the methods on the same clouds and the same perturbations, with several trials in parallel:
+
+```sh
+python experiments.py synthetic --trials 30   # cube and planes: perturbation, noise, outliers
+python experiments.py edges                   # cube: model and pose error near the edges and on the faces
+python experiments.py bunny                   # whole Bunny, flank, ears (about 4 minutes)
+python experiments.py plots                   # figures (results/experiments/*.png) and tables
+```
+
+The Bunny part uses 10 independent pairs of clouds in `../Spherical-ICP-data/bunny_pairs/`. With a single pair every
+converged trial ends in the same pose, so the accuracy would rest on one sample of the noise. From the
+`mesh_to_dataset` folder (bash):
+
+```sh
+for i in 0 1 2 3 4 5 6 7 8 9; do
+  python mesh_to_dataset.py bunny.ply --scan-count $((6+i%5)) --scan-resolution 512 --noise-std 0.0005 --seed $((100+2*i)) --out ../bunny_pairs/a_$i
+  python mesh_to_dataset.py bunny.ply --scan-count $((5+(i*3)%5)) --scan-resolution 512 --noise-std 0.0005 --seed $((101+2*i)) --out ../bunny_pairs/b_$i
+done
+```
+
+Success: RE < 1 deg and TE < 1% of the size, with TE at the center of the registered part on the Bunny (`TE_center`).

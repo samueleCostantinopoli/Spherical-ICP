@@ -5,7 +5,8 @@ Bunny:   two independent noisy clouds of the mesh (mesh_to_dataset with two seed
 MaiCity: consecutive LiDAR scans; the initial guess is the ground-truth relative pose plus a random perturbation.
 
 Every trial gives the rotation error RE (deg) and translation error TE; success means RE and TE below the
-declared thresholds. Runtime is split into preparation (kd-tree aside: normals, spheres) and ICP.
+declared thresholds. On the Bunny TE is the shift of the center of the registered part (part_center_error); the CSV
+also keeps TE_origin, the error of t at the origin of the frame. On MaiCity the origin is the sensor, so TE is ||t - t_gt||. Runtime is split into preparation (kd-tree aside: normals, spheres) and ICP.
 
 Examples
   python task3.py bunny   --data ../Spherical-ICP-data --angles 5 10 20 30
@@ -69,6 +70,13 @@ def perturbation(angle_deg, translation, rng):
 	direction = rng.normal(size=3)
 	direction /= np.linalg.norm(direction)
 	return Rotation.from_rotvec(np.deg2rad(angle_deg) * axis).as_matrix(), translation * direction
+
+
+def part_center_error(R, t, R0, t0, center):
+	"""How far the center of the registered part (in the frame of the moved source) ends from its true place.
+	||t - t0|| is the error at the origin of the frame, about 17 cm from the ears: there a rotation error of 0.5 deg
+	alone gives 1.5 mm, so TE would mostly repeat RE."""
+	return np.linalg.norm((R @ center + t) - (R0 @ center + t0))
 
 
 def to_matrix(R, t):
@@ -184,7 +192,8 @@ def run_bunny(args, rng):
 				P_spheres = None if source_data is None else rotate_spheres(source_data, R0.T)
 				R, t, iters, icp_s = register(P_moved, Q_part, method, target_data, args.max_dist, P_spheres)
 				rows.append(dict(dataset="bunny", region=args.region, method=method, level=angle, trial=trial,
-				                 RE=rotation_error_deg(R, R0), TE=translation_error(t, t0),
+				                 RE=rotation_error_deg(R, R0), TE=part_center_error(R, t, R0, t0, P_moved.mean(axis=0)),
+				                 TE_origin=translation_error(t, t0),
 				                 iters=iters, icp_s=icp_s, prep_s=prep_s))
 	summary(rows, args.re_thr, args.te_thr if args.te_thr is not None else 0.01 * size)
 	save_csv(rows, args.csv)
