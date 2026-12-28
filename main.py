@@ -173,6 +173,69 @@ def fit_algebraic_spheres(points, normals, k=FIT_K, beta=1.0):
 
 	U = np.column_stack((u0, u13, u4)) / norm_factor[:, None]
 	return U
+
+def fit_algebraic_spheres_rimls(points, normals, k=FIT_K, beta=1.0, n_iters=3, sigma_r=0.5, sigma_n=0.75):
+	"""Robust algebraic sphere fit combining Direct APSS (EG 2008, Eq. 6) with RIMLS IRLS weights (EG 2009, Eq. 7-9).
+
+	Reweights neighbors at each iteration using Welsch weights on:
+	  - residual distance r_i = s(p_i) scaled by (sigma_r * h)
+	  - normal mismatch ||grad s(p_i) - n_i|| scaled by sigma_n
+	sigma_n controls edge sharpness (typical range 0.5 - 1.5; smaller = sharper edges).
+	"""
+	tree = cKDTree(points)
+	dists, idx = tree.query(points, k=k)
+	neighbors = points[idx]        # (N, k, 3)
+	n_neighbors = normals[idx]     # (N, k, 3)
+
+	p_loc = neighbors - points[:, None, :]  # (N, k, 3)
+	p_sq = np.einsum("nki,nki->nk", p_loc, p_loc)
+	p_dot_n = np.einsum("nki,nki->nk", p_loc, n_neighbors)
+
+	# Spatial compactly supported weights phi(d / h) = (1 - (d/h)^2)^4
+	h = dists[:, -1:] * 1.05 + 1e-12
+	w_spatial = (1.0 - (dists / h) ** 2) ** 4
+
+	w_robust = np.ones_like(w_spatial)
+	for it in range(n_iters + 1):
+		w = w_spatial * w_robust
+		w_sum = np.sum(w, axis=1, keepdims=True) + 1e-12
+		w_tilde = w / w_sum
+
+		p_mean = np.einsum("nk,nki->ni", w_tilde, p_loc)
+		n_mean = np.einsum("nk,nki->ni", w_tilde, n_neighbors)
+
+		num = np.sum(w * p_dot_n, axis=1) - np.einsum("ni,ni->n", p_mean, np.sum(w[:, :, None] * n_neighbors, axis=1))
+		den = np.sum(w * p_sq, axis=1) - np.einsum("ni,ni->n", p_mean, np.sum(w[:, :, None] * p_loc, axis=1))
+
+		u4 = np.where(np.abs(den) > 1e-12, beta * 0.5 * (num / den), 0.0)
+		u13 = n_mean - 2.0 * u4[:, None] * p_mean
+		u0 = -np.einsum("ni,ni->n", u13, p_mean) - u4 * np.sum(w_tilde * p_sq, axis=1)
+
+		# Pratt normalization with planar fallback
+		pratt_sq = np.einsum("ni,ni->n", u13, u13) - 4.0 * u0 * u4
+		valid = pratt_sq > 1e-12
+		u4 = np.where(valid, u4, 0.0)
+		u13 = np.where(valid[:, None], u13, n_mean)
+		u0 = np.where(valid, u0, -np.einsum("ni,ni->n", u13, p_mean))
+		norm_factor = np.sqrt(np.where(valid, pratt_sq, np.einsum("ni,ni->n", u13, u13) + 1e-12))
+
+		u0_n = u0 / norm_factor
+		u13_n = u13 / norm_factor[:, None]
+		u4_n = u4 / norm_factor
+
+		if it == n_iters:
+			break
+
+		# Residual r_i = s(p_i) and gradient grad_s(p_i) = u1:3 + 2 u4 p_i on each neighbor
+		s_val = u0_n[:, None] + np.einsum("ni,nki->nk", u13_n, p_loc) + u4_n[:, None] * p_sq
+		grad_s = u13_n[:, None, :] + 2.0 * u4_n[:, None, None] * p_loc
+		dn_sq = np.sum((grad_s - n_neighbors) ** 2, axis=2)
+
+		w_r = np.exp(-((s_val / (sigma_r * h)) ** 2))
+		w_n = np.exp(-(dn_sq / (sigma_n ** 2)))
+		w_robust = w_r * w_n
+
+	return np.column_stack((u0_n, u13_n, u4_n))
 # ---------------------------------------------------------------- ICP
 # Largest rotation of one Gauss-Newton step, in degrees (--max-step, 0 turns it off). The step is only valid where
 # the linearization holds: on the Bunny at 90 deg an unlimited first step rotated the cloud by 126 deg and every
@@ -315,6 +378,7 @@ ALIGNMENT_FUNCTIONS = {
 	"point2point": align_point_to_point,
 	"point2plane": align_point_to_plane,
 	"spherical": align_spherical,
+	"spherical_rimls": align_spherical,
 	"quadric2quadric": align_quadric_to_quadric,
 }
 
@@ -478,8 +542,11 @@ def main():
 	print(f"{args.shape}, {args.method}, seed {seed}, normals {'true' if args.true_normals else 'PCA'}, fit k {args.fit_k}, "
 	      f"max_dist {max_dist}, max step {MAX_STEP_DEG} deg")
 	check_sphere_fit(Q, Q_normals, args.shape, k=args.fit_k)
-
-	if args.method in ("spherical", "quadric2quadric"):
+	if args.method == "spherical_rimls":
+		Q_spheres = fit_algebraic_spheres_rimls(Q, Q_normals, k=args.fit_k, beta=1.0)
+		check_spherical_jacobian(Q + 0.02, Q, Q_spheres)
+		target_data = Q_spheres
+	elif args.method in ("spherical", "quadric2quadric"):
 		Q_spheres = fit_algebraic_spheres(Q, Q_normals, k=args.fit_k, beta=1.0)
 		check_spherical_jacobian(Q + 0.02, Q, Q_spheres)
 		target_data = Q_spheres

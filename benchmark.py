@@ -24,9 +24,9 @@ import open3d as o3d
 import main as icp_module
 from scipy.spatial.transform import Rotation
 
-from main import (ALIGNMENT_FUNCTIONS, FIT_K, MAX_ITER, apply_transform, estimate_normals, fit_algebraic_spheres,
-                  icp, rotate_spheres, rotation_error_deg, translation_error)
-
+from main import (ALIGNMENT_FUNCTIONS, FIT_K, MAX_ITER, apply_transform, estimate_normals,
+                  fit_algebraic_spheres, fit_algebraic_spheres_rimls, icp, rotate_spheres,
+                  rotation_error_deg, translation_error)
 
 # ---------------------------------------------------------------- loading
 def load_points(path):
@@ -93,7 +93,12 @@ def prepare_target(Q, method, viewpoint=None, fit_k=FIT_K):
 		data = None
 	else:
 		normals = estimate_normals(Q, k=20, viewpoint=viewpoint)
-		data = normals if method == "point2plane" else fit_algebraic_spheres(Q, normals, k=fit_k, beta=1.0)
+		if method == "point2plane":
+			data = normals
+		elif method == "spherical_rimls":
+			data = fit_algebraic_spheres_rimls(Q, normals, k=fit_k, beta=1.0)
+		else:
+			data = fit_algebraic_spheres(Q, normals, k=fit_k, beta=1.0)
 	return data, time.perf_counter() - start
 
 

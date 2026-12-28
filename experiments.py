@@ -33,8 +33,9 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-from main import (ALIGNMENT_FUNCTIONS, add_noise, add_outliers, apply_transform, create_cloud, estimate_normals, fit_algebraic_spheres,
-                  icp, rotate_spheres, rotation_error_deg, spherical_distance_and_grad, subsample, translation_error)
+from main import (ALIGNMENT_FUNCTIONS, add_noise, add_outliers, apply_transform, create_cloud, estimate_normals,
+                  fit_algebraic_spheres, fit_algebraic_spheres_rimls, icp, rotate_spheres, rotation_error_deg,
+                  spherical_distance_and_grad, subsample, translation_error)
 from benchmark import (crop_region, load_bunny_run, load_kitti_poses, load_points, perturbation, prepare_source,
                        prepare_target, register, to_matrix, voxel_downsample)
 
@@ -65,11 +66,15 @@ def observable_errors(shape, R, t, R0, t0):
 	return dict(RE=rotation_error_deg(R, R0), TE=translation_error(t, t0))
 
 
-def run_trial(P, Q, R0, t0, method, Q_normals, Q_spheres, P_spheres, max_dist, shape=None):
+def run_trial(P, Q, R0, t0, method, Q_normals, Q_spheres, Q_spheres_rimls, P_spheres, max_dist, shape=None):
 	"""P is given in the frame of Q (true pose = identity): move it by the inverse of (R0, t0), register it back.
 	Returns RE, TE, TE_center, iterations. A failed run gives infinite errors, so it counts as a failure."""
 	P_moved = (P - t0) @ R0
-	target = {"point2point": None, "point2plane": Q_normals}.get(method, Q_spheres)
+	target = {
+		"point2point": None,
+		"point2plane": Q_normals,
+		"spherical_rimls": Q_spheres_rimls,
+	}.get(method, Q_spheres)
 	source = rotate_spheres(P_spheres, R0.T) if method == "quadric2quadric" else None
 	try:
 		R, t, _, iters = icp(P_moved, Q, method, Q_normals=target, max_dist=max_dist, P_spheres=source)
@@ -80,10 +85,9 @@ def run_trial(P, Q, R0, t0, method, Q_normals, Q_spheres, P_spheres, max_dist, s
 	return dict(**observable_errors(shape, R, t, R0, t0),
 	            TE_center=np.linalg.norm(R @ center_moved + t - center), iters=iters)
 
-
 def spheres_and_normals(points):
 	normals = estimate_normals(points, k=20)
-	return fit_algebraic_spheres(points, normals), normals
+	return fit_algebraic_spheres(points, normals), fit_algebraic_spheres_rimls(points, normals), normals
 
 
 def save(rows, name):
@@ -102,7 +106,7 @@ def run_parallel(function, jobs, workers):
 
 # ---------------------------------------------------------------- synthetic sweeps
 def synthetic_job(job):
-	"""One trial of one setting: new clouds, new noise, same data for the 4 methods."""
+	"""One trial of one setting: new clouds, new noise, same data for all the methods."""
 	sweep, shape, level, angle, sigma, outliers, keep, trial = job
 	rng = np.random.default_rng([trial, int(angle * 10), int(sigma * 1e4), int(outliers * 100), len(shape)])
 	Q = create_cloud(shape, N_POINTS, rng=rng)
@@ -112,11 +116,12 @@ def synthetic_job(job):
 	if outliers:
 		P = add_outliers(P, outliers, rng)
 	R0, t0 = perturbation(angle, 0.2 * angle / 90, rng)
-	Q_spheres, Q_normals = spheres_and_normals(Q)
+	Q_spheres, Q_spheres_rimls, Q_normals = spheres_and_normals(Q)
 	# Fitted in the frame of Q and then turned: PCA and fit do not depend on the pose.
-	P_spheres, _ = spheres_and_normals(P)
+	P_spheres, _, _ = spheres_and_normals(P)
 	return [dict(sweep=sweep, shape=shape, method=m, level=level, trial=trial,
-	             **run_trial(P, Q, R0, t0, m, Q_normals, Q_spheres, P_spheres, SYNTHETIC_MAX_DIST, shape)) for m in METHODS]
+	             **run_trial(P, Q, R0, t0, m, Q_normals, Q_spheres, Q_spheres_rimls, P_spheres, SYNTHETIC_MAX_DIST, shape))
+	        for m in METHODS]
 
 
 def run_synthetic(args):
@@ -144,15 +149,16 @@ def edges_job(job):
 	rng = np.random.default_rng([trial, int(sigma * 1e4), 77])
 	Q_true, P_true = create_cloud("cube", N_POINTS, rng=rng), create_cloud("cube", N_POINTS, rng=rng)
 	Q, P = add_noise(Q_true, sigma, rng), add_noise(P_true, sigma, rng)
-	Q_spheres, Q_normals = spheres_and_normals(Q)
-	P_spheres, _ = spheres_and_normals(P)
+	Q_spheres, Q_spheres_rimls, Q_normals = spheres_and_normals(Q)
+	P_spheres, _, _ = spheres_and_normals(P)
 
 	x = create_cloud("cube", 5000, rng=rng)
 	_, idx = cKDTree(Q).query(x)
 	local = x - Q[idx]
 	model = {"point2point": np.linalg.norm(local, axis=1),
 	         "point2plane": np.abs(np.einsum("ni,ni->n", Q_normals[idx], local)),
-	         "spherical": np.abs(spherical_distance_and_grad(local, Q_spheres[idx])[0])}
+	         "spherical": np.abs(spherical_distance_and_grad(local, Q_spheres[idx])[0]),
+	         "spherical_rimls": np.abs(spherical_distance_and_grad(local, Q_spheres_rimls[idx])[0])}
 	bins = np.minimum((edge_distance(x) / 0.05).astype(int), 7)            # 0-5 cm, 5-10 cm, ..., 35 cm and more
 	rows = [dict(kind="model", sigma=sigma, zone=round(0.05 * b, 2), method=m, trial=trial,
 	             RE="", TE="", model_rms=np.sqrt(np.mean(d[bins == b] ** 2)))
@@ -163,7 +169,8 @@ def edges_job(job):
 		in_zone = (lambda c: edge_distance(c) < EDGE_BAND) if zone == "edges" else (lambda c: edge_distance(c) > FACE_BAND)
 		a, b = in_zone(Q_true), in_zone(P_true)
 		for m in METHODS:
-			res = run_trial(P[b], Q[a], R0, t0, m, Q_normals[a], Q_spheres[a], P_spheres[b], SYNTHETIC_MAX_DIST)
+			res = run_trial(P[b], Q[a], R0, t0, m, Q_normals[a], Q_spheres[a], Q_spheres_rimls[a], P_spheres[b],
+			                SYNTHETIC_MAX_DIST)
 			rows.append(dict(kind="pose", sigma=sigma, zone=zone, method=m, trial=trial,
 			                 RE=res["RE"], TE=res["TE"], model_rms=""))
 	return rows
@@ -184,7 +191,7 @@ def bunny_pair(pair):
 
 def bunny_job(job):
 	pair, region, angle, trial = job
-	Q, P, Q_spheres, Q_normals, P_spheres = bunny_pair(pair)
+	Q, P, Q_spheres, Q_spheres_rimls, Q_normals, P_spheres = bunny_pair(pair)
 	a, b = crop_region(Q, P, region, 0.04)
 	size = np.linalg.norm(np.ptp(Q[a], axis=0))
 	R0, t0 = perturbation(angle, 0.03 * angle / 90, np.random.default_rng([pair, trial, angle]))
@@ -193,8 +200,8 @@ def bunny_job(job):
 	center = Q[a].mean(axis=0)
 	t0 = center - R0 @ center + t0
 	return [dict(region=region, method=m, level=angle, pair=pair, trial=trial, size=size,
-	             **run_trial(P[b], Q[a], R0, t0, m, Q_normals[a], Q_spheres[a], P_spheres[b], None)) for m in METHODS]
-
+	             **run_trial(P[b], Q[a], R0, t0, m, Q_normals[a], Q_spheres[a], Q_spheres_rimls[a], P_spheres[b], None))
+	        for m in METHODS]
 
 def run_bunny(args):
 	pairs = sorted(int(p.name[2:]) for p in DATA.glob("a_*"))
@@ -240,8 +247,8 @@ def run_maicity(args):
 
 
 # ---------------------------------------------------------------- figures and tables
-COLORS = dict(zip(METHODS, ("#257de0", "#f47230", "#00b894", "#6a4ce2")))
-MARKERS = dict(zip(METHODS, "osD^"))
+COLORS = dict(zip(METHODS, ("#257de0", "#f47230", "#00b894", "#e63946", "#6a4ce2")))
+MARKERS = dict(zip(METHODS, "osDv^"))
 INK, INK_2, GRID = "#0b0b0b", "#5c5c5c", "#e7e7e7"
 
 
@@ -293,7 +300,7 @@ def curves(ax, rows, value, methods=METHODS, band=None):
 
 def finish(fig, axes, name):
 	handles, labels = axes[0].get_legend_handles_labels()
-	fig.legend(handles, labels, loc="upper center", ncol=4, frameon=False, bbox_to_anchor=(0.5, 1.0))
+	fig.legend(handles, labels, loc="upper center", ncol=5, frameon=False, bbox_to_anchor=(0.5, 1.0))
 	fig.tight_layout(rect=(0, 0, 1, 1 - 0.34 / fig.get_figheight()))
 	FIGURES.mkdir(exist_ok=True)
 	fig.savefig(FIGURES / f"{name}.png", dpi=170)
@@ -375,13 +382,13 @@ def make_plots(args):
 	fig, axes = plt.subplots(1, 2, figsize=(10, 4.2), sharey=True)
 	for ax, sigma in zip(axes, (0.0, 0.01)):
 		sel = [dict(r, level=float(r["zone"]) + 0.025) for r in rows if r["kind"] == "model" and float(r["sigma"]) == sigma]
-		curves(ax, sel, lambda g: np.median(column(g, "model_rms")), METHODS[1:3])
+		curves(ax, sel, lambda g: np.median(column(g, "model_rms")), METHODS[1:4])
 		style(ax, f"cube, target noise {sigma:g}", "distance from the closest edge", "error of the local model (RMS)")
 		ax.set_ylim(0, 0.015)
 	finish(fig, axes, "edges_model")
 	for sigma in (0.0, 0.01):
 		print(f"\ncube, noise {sigma:g}: model error RMS by distance from the edge")
-		for m in METHODS[:3]:
+		for m in METHODS[:4]:
 			zones = sorted({float(r["zone"]) for r in rows if r["kind"] == "model"})
 			values = [np.median(column([r for r in rows if r["kind"] == "model" and float(r["sigma"]) == sigma
 			                            and r["method"] == m and float(r["zone"]) == z], "model_rms")) for z in zones]
