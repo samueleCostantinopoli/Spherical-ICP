@@ -1,4 +1,4 @@
-"""Registration on the Stanford Bunny and on MaiCity with point2point, point2plane, spherical and quadric2quadric.
+"""Registration on the Stanford Bunny and on MaiCity with all the methods of main.py.
 
 Bunny:   two independent noisy clouds of the mesh (mesh_to_dataset with two seeds and camera sets, so no exact
          correspondences exist); one is moved with a known transform and registered back.
@@ -27,6 +27,7 @@ from scipy.spatial.transform import Rotation
 from main import (ALIGNMENT_FUNCTIONS, FIT_K, MAX_ITER, apply_transform, estimate_normals,
                   fit_algebraic_spheres, fit_algebraic_spheres_rimls, icp, rotate_spheres,
                   rotation_error_deg, translation_error)
+
 
 # ---------------------------------------------------------------- loading
 def load_points(path):

@@ -85,6 +85,7 @@ def run_trial(P, Q, R0, t0, method, Q_normals, Q_spheres, Q_spheres_rimls, P_sph
 	return dict(**observable_errors(shape, R, t, R0, t0),
 	            TE_center=np.linalg.norm(R @ center_moved + t - center), iters=iters)
 
+
 def spheres_and_normals(points):
 	normals = estimate_normals(points, k=20)
 	return fit_algebraic_spheres(points, normals), fit_algebraic_spheres_rimls(points, normals), normals
@@ -202,6 +203,7 @@ def bunny_job(job):
 	return [dict(region=region, method=m, level=angle, pair=pair, trial=trial, size=size,
 	             **run_trial(P[b], Q[a], R0, t0, m, Q_normals[a], Q_spheres[a], Q_spheres_rimls[a], P_spheres[b], None))
 	        for m in METHODS]
+
 
 def run_bunny(args):
 	pairs = sorted(int(p.name[2:]) for p in DATA.glob("a_*"))

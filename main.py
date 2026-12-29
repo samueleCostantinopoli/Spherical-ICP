@@ -174,6 +174,7 @@ def fit_algebraic_spheres(points, normals, k=FIT_K, beta=1.0):
 	U = np.column_stack((u0, u13, u4)) / norm_factor[:, None]
 	return U
 
+
 def fit_algebraic_spheres_rimls(points, normals, k=FIT_K, beta=1.0, n_iters=3, sigma_r=0.5, sigma_n=0.75):
 	"""Robust algebraic sphere fit combining Direct APSS (EG 2008, Eq. 6) with RIMLS IRLS weights (EG 2009, Eq. 7-9).
 
@@ -236,6 +237,8 @@ def fit_algebraic_spheres_rimls(points, normals, k=FIT_K, beta=1.0, n_iters=3, s
 		w_robust = w_r * w_n
 
 	return np.column_stack((u0_n, u13_n, u4_n))
+
+
 # ---------------------------------------------------------------- ICP
 # Largest rotation of one Gauss-Newton step, in degrees (--max-step, 0 turns it off). The step is only valid where
 # the linearization holds: on the Bunny at 90 deg an unlimited first step rotated the cloud by 126 deg and every

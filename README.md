@@ -12,9 +12,10 @@ flat. Everything is written from scratch in Python; SciPy gives the kd-tree, Ope
 | `point2point` | distance from the nearest target point (closed-form SVD) |
 | `point2plane` | distance from the tangent plane, normals from PCA |
 | `spherical` | distance from the algebraic sphere of the nearest target point (point-to-quadric) |
+| `spherical_rimls` | as `spherical`, with a robust fit that reweights the neighbors by normals and residuals (as in RIMLS) |
 | `quadric2quadric` | spheres on both clouds, symmetric error |
 
-The last three take Gauss-Newton steps on SE(3).
+The last four take Gauss-Newton steps on SE(3).
 
 ## Results
 
@@ -29,37 +30,37 @@ the ears, where TE mostly repeats the rotation error: this is why we do not use 
 
 Success with large perturbations (60, 75 and 90 deg together, 90 trials per method):
 
-| part | point2point | point2plane | spherical | quadric2quadric |
-|---|---|---|---|---|
-| whole Bunny | 30% | 69% | 69% | **79%** |
-| flank | 0% | 51% | 74% | **79%** |
-| ears | 10% | 79% | 77% | **88%** |
+| part | point2point | point2plane | spherical | spherical_rimls | quadric2quadric |
+|---|---|---|---|---|---|
+| whole Bunny | 30% | 69% | 69% | 69% | **79%** |
+| flank | 0% | 51% | 74% | 72% | **79%** |
+| ears | 10% | 79% | 77% | 74% | **88%** |
 
-Up to 45 deg the last three methods succeed in 97-100% of the trials on every part.
+Up to 45 deg the last four methods succeed in 97-100% of the trials on every part.
 
 Errors on the Bunny, mean / median over all the trials, failures included:
 
-| part, perturbation | | point2point | point2plane | spherical | quadric2quadric |
-|---|---|---|---|---|---|
-| whole, 5-45 deg | RE (deg) | 0.037 / 0.020 | 0.014 / 0.012 | 0.015 / 0.013 | **0.013 / 0.011** |
-| | TE (mm) | 0.299 / 0.255 | 0.059 / 0.060 | 0.021 / 0.021 | **0.019 / 0.019** |
-| flank, 5-45 deg | RE (deg) | 4.130 / 4.157 | **0.134 / 0.139** | 0.184 / 0.169 | 0.162 / 0.159 |
-| | TE (mm) | 1.166 / 1.123 | 0.073 / 0.087 | 0.050 / 0.045 | **0.045 / 0.042** |
-| ears, 5-45 deg | RE (deg) | 1.872 / 1.532 | **0.272 / 0.188** | 0.356 / 0.227 | 0.299 / 0.212 |
-| | TE (mm) | 1.195 / 1.059 | 0.119 / 0.115 | 0.155 / 0.143 | **0.068 / 0.054** |
-| whole, 60-90 deg | RE (deg) | 39.1 / 7.207 | 37.7 / 0.014 | 38.5 / 0.019 | 35.1 / 0.013 |
-| | TE (mm) | 6.411 / 1.807 | 5.668 / 0.068 | 5.463 / 0.025 | 0.975 / 0.024 |
+| part, perturbation | | point2point | point2plane | spherical | spherical_rimls | quadric2quadric |
+|---|---|---|---|---|---|---|
+| whole, 5-45 deg | RE (deg) | 0.037 / 0.020 | 0.014 / 0.012 | 0.015 / 0.013 | **0.013 / 0.010** | 0.013 / 0.011 |
+| | TE (mm) | 0.299 / 0.255 | 0.059 / 0.060 | 0.021 / 0.021 | 0.020 / 0.021 | **0.019 / 0.019** |
+| flank, 5-45 deg | RE (deg) | 4.130 / 4.157 | **0.134 / 0.139** | 0.184 / 0.169 | 0.173 / 0.191 | 0.162 / 0.159 |
+| | TE (mm) | 1.166 / 1.123 | 0.073 / 0.087 | 0.050 / 0.045 | 0.047 / 0.048 | **0.045 / 0.042** |
+| ears, 5-45 deg | RE (deg) | 1.872 / 1.532 | **0.272 / 0.188** | 0.356 / 0.227 | 0.291 / 0.216 | 0.299 / 0.212 |
+| | TE (mm) | 1.195 / 1.059 | 0.119 / 0.115 | 0.155 / 0.143 | 0.097 / 0.082 | **0.068 / 0.054** |
+| whole, 60-90 deg | RE (deg) | 39.1 / 7.207 | 37.7 / 0.014 | 38.5 / 0.019 | 38.5 / 0.018 | 35.1 / 0.013 |
+| | TE (mm) | 6.411 / 1.807 | 5.668 / 0.068 | 5.463 / 0.025 | 5.442 / 0.026 | 0.975 / 0.024 |
 
 With large perturbations the mean is dominated by the failures, which end tens of degrees away, while the median shows
 the trials that converge.
 
 Cost on the whole Bunny (about 25 000 points per cloud, 10 deg, `benchmark.py`):
 
-| | point2point | point2plane | spherical | quadric2quadric |
-|---|---|---|---|---|
-| iterations (median) | 20 | 7 | 5 | 6 |
-| ICP (ms) | 559 | 223 | 196 | 556 |
-| normals and spheres (ms) | 0 | 151 | 300 | 772 |
+| | point2point | point2plane | spherical | spherical_rimls | quadric2quadric |
+|---|---|---|---|---|---|
+| iterations (median) | 20 | 7 | 5 | 5 | 6 |
+| ICP (ms) | 546 | 227 | 199 | 197 | 680 |
+| normals and spheres (ms) | 0 | 152 | 331 | 554 | 592 |
 
 ![Success rate on the synthetic shapes](figures/success_synthetic.png)
 
@@ -76,13 +77,32 @@ Error of the plane and of the sphere on exact points of the cube. Without noise 
 because it rounds it. With noise the two are close at the edge, while on the faces the sphere halves the error: the fit
 averages the noise of the neighbors, while the plane passes through a single noisy point.
 
+### Robust fit (RIMLS)
+`spherical_rimls` starts from the sphere of `spherical` and refits it 3 times. Each time a neighbor loses weight when
+its normal is far from the gradient of the sphere (`sigma_n = 0.75`) or when it is far from the sphere
+(`sigma_r = 0.5`, relative to the radius of the neighborhood). Near an edge the neighbors on the other face should
+then stop counting.
+
+- **Where it helps:** on MaiCity the translation error is lower than with `spherical` on all three sequences (Wilcoxon,
+  p < 0.01 at 10 deg), and on sequence 00 the success rate goes from 63% to 84%. On the ears of the Bunny the median TE
+  goes from 0.143 to 0.082 mm.
+- **Where it does not:** near the edges of the cube the error of the local model is almost the same as with
+  `spherical`. With large perturbations and with many outliers in the source nothing changes.
+- **Why not at the edges:** the weights compare normals, and ours come from PCA. Within 0.05 of an edge they are
+  already about 33 deg off (median, cube without noise), and they turn gradually from one face to the other, so there
+  is no jump to detect. A smaller `sigma_n` changes little. With the exact normals of the cube the fit becomes exact
+  from about 0.1 on, but the pose does not improve. We also tried to filter the PCA normals first, as in section 4.4
+  of the RIMLS paper: they stay about 34 deg off. The limit is the estimate of the normals, not the weights.
+- **Cost:** the preparation takes 554 ms instead of 331 on the whole Bunny; the ICP iterations cost the same.
+
 ### Noise, outliers and subsampling
 ![Median error against noise, outliers and subsampling](figures/noise_outliers_density.png)
 
-- **Outliers:** with 40% of outliers `quadric2quadric` has about half the error of `point2plane` and `spherical` on the
-  cube, on the 3 planes and on the sphere. On the 3 planes it still succeeds in 97% of the trials, against 23-27%.
+- **Outliers:** with 40% of outliers `quadric2quadric` has about half the error of `point2plane` and of the two
+  spherical variants on the cube, on the 3 planes and on the sphere. On the 3 planes it still succeeds in 97% of the
+  trials, against 23-27%.
 - **Noise:** with strong noise (0.04) this advantage disappears.
-- **Subsampling:** with 30% of the source points or more, the three methods with normals always succeed. Below that
+- **Subsampling:** with 30% of the source points or more, the four methods with normals always succeed. Below that
   `quadric2quadric` is the first to degrade (with 5% of the points, 100 in all, 20% of successes on the cube against 83%
   of `point2plane` and 97% of `spherical`), because it also needs spheres on the source, and those of a sparse cloud
   are poor.
@@ -100,21 +120,24 @@ Errors, iterations and times with perturbations of 2, 5 and 10 deg (`benchmark.p
 | sequence | method | success | RE (deg) | TE (m) | iterations | ICP (ms) | normals and spheres (ms) |
 |---|---|---|---|---|---|---|---|
 | 00 | point2point | 11% | 0.061 / 0.052 | 0.362 / 0.321 | 23 | 171 | 0 |
-| | point2plane | **80%** | 0.078 / 0.070 | **0.067 / 0.063** | 8 | 65 | 48 |
+| | point2plane | 80% | 0.078 / 0.070 | **0.067 / 0.063** | 8 | 65 | 48 |
 | | spherical | 63% | 0.102 / 0.068 | 0.082 / 0.082 | 7 | 75 | 101 |
+| | spherical_rimls | **84%** | 0.088 / 0.067 | 0.069 / 0.071 | 7 | 67 | 170 |
 | | quadric2quadric | 70% | 0.082 / 0.052 | 0.082 / 0.081 | 7 | 169 | 247 |
 | 01 | point2point | 22% | 0.116 / 0.063 | 0.263 / 0.274 | 19 | 164 | 0 |
 | | point2plane | 87% | 0.189 / 0.057 | **0.050 / 0.048** | 8 | 73 | 54 |
 | | spherical | **90%** | 0.213 / 0.091 | 0.061 / 0.062 | 7 | 80 | 111 |
+| | spherical_rimls | **90%** | 0.204 / 0.080 | 0.051 / 0.051 | 6 | 74 | 179 |
 | | quadric2quadric | **90%** | 0.113 / 0.064 | 0.059 / 0.066 | 7 | 245 | 276 |
 | 02 | point2point | 49% | 0.096 / 0.047 | 0.143 / 0.103 | 13 | 192 | 0 |
 | | point2plane | 97% | 0.173 / 0.046 | 0.037 / 0.033 | 9 | 128 | 79 |
 | | spherical | 97% | 0.200 / 0.070 | 0.039 / 0.036 | 8 | 128 | 159 |
-| | quadric2quadric | **100%** | 0.122 / 0.064 | **0.036 / 0.032** | 8 | 297 | 398 |
+| | spherical_rimls | 97% | 0.185 / 0.061 | **0.034 / 0.031** | 7 | 115 | 277 |
+| | quadric2quadric | **100%** | 0.122 / 0.064 | 0.036 / 0.032 | 8 | 297 | 398 |
 
 Streets and facades are almost flat, so the sphere has little to add. The 0.25 m voxel limits the accuracy to a few
 centimeters, close to the threshold: on sequence 00 the gap between the methods comes from there, not from
-convergence. With TE < 0.15 m the three methods with normals all reach 97% up to 10 deg.
+convergence. With TE < 0.15 m the four methods with normals all reach 97% up to 10 deg.
 
 ### Planar limit
 ![Stability of the residual when the radius grows](figures/planar_limit.png)
@@ -151,6 +174,7 @@ No data needed. Shapes: `sphere`, `plane`, `cube`, `planes`.
 
 ```sh
 python main.py --shape cube --method spherical --seed 0
+python main.py --shape cube --method spherical_rimls --seed 0
 python main.py --shape cube --method quadric2quadric --seed 0
 python main.py --shape sphere --method spherical --true-normals
 ```
@@ -223,3 +247,5 @@ Trials run in parallel, so times are measured only by `benchmark.py`.
 - Besl, McKay. *A Method for Registration of 3-D Shapes*. IEEE TPAMI, 1992.
 - Guennebaud, Gross. *Algebraic Point Set Surfaces*. ACM SIGGRAPH, 2007.
 - Guennebaud, Germann, Gross. *Dynamic Sampling and Rendering of Algebraic Point Set Surfaces*. Eurographics, 2008.
+- Öztireli, Guennebaud, Gross. *Feature Preserving Point Set Surfaces based on Non-Linear Kernel Regression*. Computer
+  Graphics Forum, 2009.
