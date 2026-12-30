@@ -64,7 +64,7 @@ Cost on the whole Bunny (about 25 000 points per cloud, 10 deg, `benchmark.py`):
 
 ![Success rate on the synthetic shapes](figures/success_synthetic.png)
 
-Shapes of side 1 (the sphere has radius 1), noise 0.01, 30 trials per point. The shift grows with the angle, up to
+Shapes of side 1 (the sphere has radius 1), noise 0.01, 50 trials per point. The shift grows with the angle, up to
 0.2 at 90 deg. On the cube, many failures beyond 45 deg
 are poses turned by 90 deg, equivalent by symmetry. The sphere and the plane do not constrain the whole pose, so only
 what can be observed counts: the position of the center for the sphere, the tilt and the offset along the normal for
@@ -98,14 +98,16 @@ then stop counting.
 ### Noise, outliers and subsampling
 ![Median error against noise, outliers and subsampling](figures/noise_outliers_density.png)
 
+50 trials per point.
+
 - **Outliers:** with 40% of outliers `quadric2quadric` has about half the error of `point2plane` and of the two
-  spherical variants on the cube, on the 3 planes and on the sphere. On the 3 planes it still succeeds in 97% of the
-  trials, against 23-27%.
+  spherical variants on the cube, on the 3 planes and on the sphere. On the 3 planes it still succeeds in 96% of the
+  trials, against 20-24%.
 - **Noise:** with strong noise (0.04) this advantage disappears.
 - **Subsampling:** with 30% of the source points or more, the four methods with normals always succeed. Below that
-  `quadric2quadric` is the first to degrade (with 5% of the points, 100 in all, 20% of successes on the cube against 83%
-  of `point2plane` and 97% of `spherical`), because it also needs spheres on the source, and those of a sparse cloud
-  are poor.
+  `quadric2quadric` is the first to degrade, because it also needs spheres on the source, and those of a sparse cloud
+  are poor. With 5% of the points (100 in all) it succeeds in 28% of the trials on the cube, against 88% of
+  `point2plane` and 92% of `spherical`, which are close to each other.
 - **Plane:** `spherical` and `point2plane` give the same errors, as expected from the planar limit.
 
 ### MaiCity
@@ -234,7 +236,7 @@ change the thresholds. The CSV also keeps `TE_origin`, the translation error at 
 
 ### All the experiments
 ```sh
-python experiments.py synthetic --trials 30
+python experiments.py synthetic --trials 50
 python experiments.py edges
 python experiments.py bunny                   # about 4 minutes on 6 processes
 python experiments.py maicity
